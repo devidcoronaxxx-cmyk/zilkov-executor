@@ -255,7 +255,7 @@ export default function Home() {
 
           <div className="flex items-center gap-3">
             <a
-              href="https://github.com/devidcoronaxxx-cmyk/zilkov-executor"
+              href="/source"
               target="_blank"
               rel="noopener"
               aria-label="View source on GitHub"
@@ -319,7 +319,7 @@ export default function Home() {
               <span className="inline-flex items-center gap-1.5"><Icon.windows className="h-3.5 w-3.5" /> Windows 10 / 11</span>
               <span className="inline-flex items-center gap-1.5"><Icon.shield className="h-3.5 w-3.5" /> No key system</span>
               <span className="inline-flex items-center gap-1.5"><Icon.zap className="h-3.5 w-3.5" /> Free forever</span>
-              <a href="https://github.com/devidcoronaxxx-cmyk/zilkov-executor" target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 transition-colors hover:text-accent">
+              <a href="/source" target="_blank" rel="noopener" className="inline-flex items-center gap-1.5 transition-colors hover:text-accent">
                 <Icon.github className="h-3.5 w-3.5" /> 100% open source
               </a>
             </div>
@@ -706,7 +706,7 @@ export default function Home() {
                 A level 8 Roblox executor focused on compatibility, speed and a UI that does not get in the way.
               </p>
               <div className="mt-5 flex items-center gap-2">
-                <a href="https://github.com/devidcoronaxxx-cmyk/zilkov-executor" target="_blank" rel="noopener" aria-label="GitHub" className="grid h-9 w-9 place-items-center rounded-lg border border-border text-fg-muted transition-colors hover:border-accent/40 hover:text-fg">
+                <a href="/source" target="_blank" rel="noopener" aria-label="GitHub" className="grid h-9 w-9 place-items-center rounded-lg border border-border text-fg-muted transition-colors hover:border-accent/40 hover:text-fg">
                   <Icon.github className="h-4 w-4" />
                 </a>
                 <a href="https://discord.gg/zilkov" target="_blank" rel="noopener" aria-label="Discord" className="grid h-9 w-9 place-items-center rounded-lg border border-border text-fg-muted transition-colors hover:border-accent/40 hover:text-fg">
@@ -729,7 +729,7 @@ export default function Home() {
               <h4 className="mb-4 text-sm font-semibold">Community</h4>
               <ul className="space-y-2.5 text-sm text-fg-muted">
                 <li><a href="https://discord.gg/zilkov" target="_blank" rel="noopener" className="transition-colors hover:text-accent">Discord</a></li>
-                <li><a href="https://github.com/devidcoronaxxx-cmyk/zilkov-executor" target="_blank" rel="noopener" className="transition-colors hover:text-accent">GitHub</a></li>
+                <li><a href="/source" target="_blank" rel="noopener" className="transition-colors hover:text-accent">GitHub</a></li>
                 <li><a href="#faq" className="transition-colors hover:text-accent">Support</a></li>
               </ul>
             </div>
