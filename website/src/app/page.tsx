@@ -191,6 +191,10 @@ const faqs = [
     a: 'The installer adds start-menu shortcuts, file associations for .lua/.luau and auto-updates. The portable build is a single executable that leaves no traces.',
   },
   {
+    q: 'Do I need Python, Node.js or a terminal?',
+    a: 'No. Zilkov is a normal Windows app: install it (or run the portable exe) and click Inject. Everything it needs is bundled — no console windows, scripts or extra executables.',
+  },
+  {
     q: 'Where can I get help?',
     a: 'Join the Discord community for setup help, script requests and release announcements.',
   },

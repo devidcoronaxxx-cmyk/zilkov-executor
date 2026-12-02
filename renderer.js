@@ -7,10 +7,14 @@ const state = {
     startTime: Date.now(),
     autoInject: false,
     panelCollapsed: false,
-    terminalOpen: false,
-    tabs: [{ id: 1, name: 'Untitled', content: '' }],
-    activeTabId: 1,
-    nextTabId: 2,
+    terminalOpen: true,
+    tabs: [
+        { id: 1, name: 'Welcome', content: '-- Welcome to Zilkov Executor 8.0.0\n-- Level 8 UNC | 100% sUNC\n--\n-- 1. Press Attach (F5) to inject into Roblox\n-- 2. Write or paste a script in this tab\n-- 3. Press Run (F6) to execute it\n--\n-- Shortcuts: F5 Attach | F6 Run | F7 Clear | Ctrl+O Open | Ctrl+S Save\n\nprint("Hello, Zilkov!")', dirty: false },
+        { id: 2, name: 'Untitled 1', content: '', dirty: false },
+    ],
+    activeTabId: 2,
+    nextTabId: 3,
+    untitledCount: 1,
 };
 
 const els = {};
@@ -22,12 +26,14 @@ function cacheElements() {
         // Editor
         'tabBar', 'addTab', 'codeEditor', 'lineNumbers',
         // Terminal
-        'terminalPanel', 'terminalOutput', 'termClear', 'termToggle',
+        'terminalPanel', 'terminalOutput', 'termClear', 'termToggle', 'termEmpty', 'termSearch',
         // Side Panel
         'sidePanel', 'panelToggle', 'panelSearch', 'scriptList',
-        // Footer
+        // Footer / tab actions
         'attachBtn', 'autoInjectToggle',
         'runBtn', 'clearBtn', 'openBtn', 'saveBtn',
+        // Status bar
+        'statusTab', 'statusPos', 'statusConn', 'statusDot',
         // Overlays
         'injectOverlay', 'injectStatus', 'toastContainer',
         // Modal
@@ -132,6 +138,7 @@ function logConsole(message, type = 'info') {
 
 function logToTerminal(message, type = 'info') {
     if (!els.terminalOutput) return;
+    if (els.termEmpty) els.termEmpty.style.display = 'none';
     const time = new Date().toLocaleTimeString().split(' ')[0];
     const line = document.createElement('div');
     line.className = 'terminal-line';
@@ -146,8 +153,11 @@ function logToTerminal(message, type = 'info') {
         <span class="terminal-time">[${time}]</span>
         <span class="${typeClass}">${escapeHtml(message)}</span>
     `;
+    const filter = (els.termSearch && els.termSearch.value || '').trim().toLowerCase();
+    if (filter && !message.toLowerCase().includes(filter)) line.style.display = 'none';
     els.terminalOutput.appendChild(line);
     els.terminalOutput.scrollTop = els.terminalOutput.scrollHeight;
+    if (state.terminalOpen === false) toggleTerminal();
 }
 
 // Explicit terminal logging for script execution
@@ -163,22 +173,28 @@ function setupTerminal() {
     if (els.termClear) {
         els.termClear.onclick = () => clearTerminal();
     }
+    if (els.termSearch) {
+        els.termSearch.oninput = () => {
+            const q = els.termSearch.value.trim().toLowerCase();
+            els.terminalOutput.querySelectorAll('.terminal-line').forEach((line) => {
+                line.style.display = !q || line.textContent.toLowerCase().includes(q) ? '' : 'none';
+            });
+        };
+    }
 }
 
 function toggleTerminal() {
     state.terminalOpen = !state.terminalOpen;
     if (els.terminalPanel) {
-        if (state.terminalOpen) {
-            els.terminalPanel.classList.remove('collapsed');
-        } else {
-            els.terminalPanel.classList.add('collapsed');
-        }
+        els.terminalPanel.classList.toggle('collapsed', !state.terminalOpen);
     }
-    if (els.termToggle) els.termToggle.textContent = state.terminalOpen ? '▲' : '▼';
+    if (els.termToggle) els.termToggle.textContent = state.terminalOpen ? '▾' : '▸';
 }
 
 function clearTerminal() {
     if (els.terminalOutput) els.terminalOutput.innerHTML = '';
+    if (els.termSearch) els.termSearch.value = '';
+    if (els.termEmpty) els.termEmpty.style.display = 'flex';
 }
 
 // ============================================
@@ -192,19 +208,37 @@ function updateLineNumbers() {
     els.lineNumbers.scrollTop = els.codeEditor.scrollTop;
 }
 
+function updateStatus() {
+    if (els.codeEditor && els.statusPos) {
+        const value = els.codeEditor.value;
+        const pos = els.codeEditor.selectionStart || 0;
+        const before = value.slice(0, pos);
+        const line = before.split('\n').length;
+        const col = pos - before.lastIndexOf('\n');
+        els.statusPos.textContent = `Ln ${line}, Col ${col}`;
+    }
+    const tab = state.tabs.find((t) => t.id === state.activeTabId);
+    if (els.statusTab && tab) els.statusTab.textContent = tab.name;
+}
+
+function setConnectionStatus(label, kind) {
+    if (els.statusConn) els.statusConn.textContent = label;
+    if (els.statusDot) els.statusDot.className = 'status-dot' + (kind ? ' ' + kind : '');
+}
+
 // ============================================
 // TABS
 // ============================================
 function renderTabs() {
     if (!els.tabBar) return;
-    const addBtn = els.tabBar.querySelector('.tab-add');
     els.tabBar.innerHTML = '';
     state.tabs.forEach(tab => {
         const div = document.createElement('div');
         div.className = `tab${tab.id === state.activeTabId ? ' active' : ''}`;
         div.dataset.tab = tab.id;
         div.innerHTML = `
-            <span>${escapeHtml(tab.name)}</span>
+            <span class="tab-label">${escapeHtml(tab.name)}</span>
+            ${tab.dirty ? '<span class="tab-dot"></span>' : ''}
             <button class="tab-close" data-tab="${tab.id}">×</button>
         `;
         div.onclick = (e) => {
@@ -216,7 +250,6 @@ function renderTabs() {
         };
         els.tabBar.appendChild(div);
     });
-    if (addBtn) els.tabBar.appendChild(addBtn);
 }
 
 function switchTab(id) {
@@ -227,6 +260,7 @@ function switchTab(id) {
     els.codeEditor.value = tab.content;
     updateLineNumbers();
     renderTabs();
+    updateStatus();
     logConsole(`Switched to tab: ${tab.name}`);
 }
 
@@ -237,7 +271,8 @@ function saveCurrentTabContent() {
 
 function newTab() {
     saveCurrentTabContent();
-    const tab = { id: state.nextTabId++, name: 'Untitled', content: '' };
+    state.untitledCount += 1;
+    const tab = { id: state.nextTabId++, name: `Untitled ${state.untitledCount}`, content: '', dirty: false };
     state.tabs.push(tab);
     switchTab(tab.id);
 }
@@ -260,15 +295,22 @@ function executeScript() {
     if (!els.codeEditor) return;
     const script = els.codeEditor.value.trim();
     if (!script) { showToast('Nothing to execute', 'warning'); return; }
-    if (!state.connected) { 
+    if (!state.connected) {
         showNotification('Roblox Not Connected', 'Please attach to Roblox first before executing scripts.', 'error');
-        return; 
+        return;
     }
     logTerminal(`Executing script (${script.length} bytes)...`, 'info');
     if (window.zilkov && window.zilkov.executeScript) {
         window.zilkov.executeScript(script);
     }
-    showToast('Script executed', 'success');
+}
+
+function markDirty() {
+    const tab = state.tabs.find(t => t.id === state.activeTabId);
+    if (!tab) return;
+    const wasDirty = tab.dirty;
+    tab.dirty = true;
+    if (!wasDirty) renderTabs();
 }
 
 function clearEditor() {
@@ -276,6 +318,8 @@ function clearEditor() {
     els.codeEditor.value = '';
     updateLineNumbers();
     saveCurrentTabContent();
+    markDirty();
+    updateStatus();
     logConsole('Editor cleared', 'info');
 }
 
@@ -293,6 +337,9 @@ function saveFile() {
     a.download = 'script.lua';
     a.click();
     URL.revokeObjectURL(url);
+    const tab = state.tabs.find(t => t.id === state.activeTabId);
+    if (tab) tab.dirty = false;
+    renderTabs();
     showToast('Saved to script.lua', 'success');
 }
 
@@ -306,6 +353,7 @@ function attachInject() {
     if (state.injecting) return;
     if (state.connected) { showToast('Already connected', 'info'); return; }
     state.injecting = true;
+    setConnectionStatus('Connecting...', 'pending');
     if (els.injectOverlay) els.injectOverlay.classList.add('visible');
     if (els.injectStatus) els.injectStatus.textContent = 'Initializing...';
 
@@ -566,9 +614,11 @@ function loadScriptToEditor(script) {
     els.codeEditor.value = script.script;
     updateLineNumbers();
     saveCurrentTabContent();
+    markDirty();
     const tab = state.tabs.find(t => t.id === state.activeTabId);
     if (tab) tab.name = script.title.length > 20 ? script.title.slice(0, 20) + '…' : script.title;
     renderTabs();
+    updateStatus();
     showToast(`Loaded: ${script.title}`, 'info');
 }
 
@@ -594,6 +644,7 @@ function setupIpc() {
         state.injecting = false;
         if (els.injectOverlay) els.injectOverlay.classList.remove('visible');
         if (els.attachBtn) els.attachBtn.classList.add('active');
+        setConnectionStatus('Connected', 'online');
         logConsole(`Connected to DLL v${v}`, 'success');
         showToast('Injection successful', 'success');
     });
@@ -602,6 +653,7 @@ function setupIpc() {
         state.injecting = false;
         if (els.injectOverlay) els.injectOverlay.classList.remove('visible');
         if (els.attachBtn) els.attachBtn.classList.remove('active');
+        setConnectionStatus('No instance', '');
         logConsole('Disconnected', 'error');
         showToast('Disconnected from Roblox', 'info');
     });
@@ -635,6 +687,7 @@ function setupIpc() {
         } else {
             if (els.injectOverlay) els.injectOverlay.classList.remove('visible');
             if (els.injectStatus) els.injectStatus.textContent = 'Injection failed';
+            setConnectionStatus('No instance', '');
             // Failure notification
             showNotification('Injection Failed', 'Failed to inject into Roblox process. Make sure Roblox is running.', 'error');
             logConsole('Injection failed: Roblox process not found', 'error');
@@ -683,15 +736,23 @@ async function init() {
 
     // Editor
     if (els.codeEditor) {
+        const active = state.tabs.find((t) => t.id === state.activeTabId);
+        if (active) els.codeEditor.value = active.content;
         els.codeEditor.addEventListener('input', () => {
             updateLineNumbers();
             saveCurrentTabContent();
+            markDirty();
+            updateStatus();
+        });
+        ['click', 'keyup', 'select'].forEach((evt) => {
+            els.codeEditor.addEventListener(evt, updateStatus);
         });
         els.codeEditor.addEventListener('scroll', () => {
             if (els.lineNumbers) els.lineNumbers.scrollTop = els.codeEditor.scrollTop;
         });
     }
     updateLineNumbers();
+    updateStatus();
 
     // Footer buttons
     if (els.runBtn) els.runBtn.onclick = executeScript;
@@ -732,6 +793,8 @@ async function init() {
                     els.codeEditor.value = evt.target.result;
                     updateLineNumbers();
                     saveCurrentTabContent();
+                    markDirty();
+                    updateStatus();
                     showToast(`Loaded ${file.name}`, 'success');
                 };
                 reader.readAsText(file);
