@@ -39,15 +39,18 @@ must be in place first; dropping them in afterwards is not enough.
 The app then launches `RobloxPlayerBeta.exe` (or restarts it if it was already running)
 and waits for the game window to finish loading.
 
-## 2. Remote thread injection
+## 2. In-process injection
 
-`injector/crt_injector.cpp`:
+`main.js` uses `native/win32.js`, which calls the Win32 API through
+[koffi](https://koffi.dev) — no child process, no PowerShell, no console window:
 
-1. Opens the target process with `PROCESS_ALL_ACCESS`.
-2. Allocates a buffer with `VirtualAllocEx` containing the full path of `executor.dll`.
-3. Resolves `LoadLibraryW` and `GetProcAddress` addresses.
-4. Calls `CreateRemoteThread(..., LoadLibraryW, remotePath, ...)`.
-5. Waits for the thread and inspects the exit code — anything `>= 0xC0000000` is
+1. Enumerates processes with `CreateToolhelp32Snapshot` / `Process32NextW`, and reads
+   image paths and creation times with `QueryFullProcessImageNameW` / `GetProcessTimes`.
+2. Opens the target process with `OpenProcess`.
+3. Allocates a buffer with `VirtualAllocEx` containing the full path of `executor.dll`.
+4. Resolves `LoadLibraryW` with `GetModuleHandleW` + `GetProcAddress`.
+5. Calls `CreateRemoteThread(..., LoadLibraryW, remotePath, ...)`.
+6. Waits for the thread and inspects the exit code — anything `>= 0xC0000000` is
    treated as a failure.
 
 `DllMain(DLL_PROCESS_ATTACH)` then runs inside the client.
@@ -107,8 +110,10 @@ never talks to the pipe directly: everything goes through the `contextBridge` AP
 ## 6. Build and packaging
 
 - `npm run build` runs electron-builder for `nsis` + `portable` targets.
-- `extraResources` copies `injector/**` and `executor.dll` next to `app.asar`, so the
-  packaged app can stage them into the Roblox folder at runtime.
+- `extraResources` copies `injector/bypass/` (loader DLLs) and `executor.dll` next to
+  `app.asar`, so the packaged app can stage them into the Roblox folder at runtime.
+- koffi and its `@koromix/koffi-win32-x64` native binary are unpacked from the asar
+  (`asarUnpack`) so the FFI module loads in the packaged app.
 - The website in `website/` is a separate Next.js app deployed on Vercel.
 
 ## Threat model / safety notes

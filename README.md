@@ -19,9 +19,11 @@
 
 ## What is Zilkov?
 
-Zilkov is a **fully open-source** Roblox executor. It ships as a desktop app built with
-Electron, a native Windows DLL that talks to the client over a named pipe, and a native
-injector that loads the DLL into `RobloxPlayerBeta.exe`.
+Zilkov is a **fully open-source** Roblox executor. It is a desktop app built with
+Electron, backed by a native Windows DLL that talks to the client over a named pipe.
+Injection is done in-process through the Win32 API (via
+[koffi](https://koffi.dev)): the app never opens a terminal or spawns helper
+executables to find Roblox or load the DLL.
 
 The whole execution chain is documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md):
 UI → named pipe → executor DLL → Roblox's Luau state.
@@ -51,6 +53,7 @@ UI → named pipe → executor DLL → Roblox's Luau state.
 ```
 .
 ├── main.js                  Electron main process, injection orchestration, pipe server
+├── native/win32.js          Win32 process/injection helpers (koffi FFI, no child processes)
 ├── preload.js               Secure contextBridge API exposed to the renderer
 ├── renderer.js              UI logic: editor, tabs, script hub, console, notifications
 ├── index.html               App shell
@@ -63,9 +66,6 @@ UI → named pipe → executor DLL → Roblox's Luau state.
 │   ├── luau_offsets.cpp     Offset discovery helper
 │   ├── build.bat            MSVC build script
 │   └── lua/                 Lua 5.4.6 sources (vendored)
-├── injector/                Native injection tooling (C++)
-│   ├── crt_injector.cpp     CreateRemoteThread + LoadLibraryW injector
-│   └── build_crt.bat        MSVC build script
 ├── website/                 Next.js + Tailwind landing page (deployed on Vercel)
 ├── docs/ARCHITECTURE.md     How the whole thing works
 └── CONTRIBUTING.md          Development setup and pull-request guidelines
@@ -105,14 +105,7 @@ copy executor.dll ..
 `build.bat` uses hard-coded MSVC paths — adjust `CL_PATH`, `INCLUDE` and `LIBPATH`
 if your Visual Studio lives somewhere else.
 
-### 2. Injector
-
-```bat
-cd injector
-build_crt.bat
-```
-
-### 3. Desktop app
+### 2. Desktop app
 
 ```bat
 npm install
@@ -121,10 +114,10 @@ npm run build        # NSIS installer + portable exe in dist/
 ```
 
 > Running from source needs the build artefacts in place: `executor.dll` in the repo
-> root and `injector/**` next to it. The packaged build copies them via
+> root and the loader files in `injector/bypass/`. The packaged build copies them via
 > `extraResources` in `package.json`.
 
-### 4. Website
+### 3. Website
 
 ```bat
 cd website
@@ -139,8 +132,10 @@ npm run build
 
 1. The app stages the loader files next to the Roblox client **before** it launches.
 2. `RobloxPlayerBeta.exe` starts; the staged module is picked up during startup.
-3. `crt_injector.exe` opens the target process and calls `LoadLibraryW` on
-   `executor.dll` from a remote thread.
+3. The app injects `executor.dll` from inside the Electron main process:
+   `OpenProcess` → `VirtualAllocEx` → `WriteProcessMemory` →
+   `CreateRemoteThread(LoadLibraryW)`, all through koffi. No console window and no
+   external injector executable.
 4. `DllMain` resolves the offsets for the running build, creates the
    `\\.\pipe\ZilkovExecutor` server and starts its worker thread.
 5. The UI connects to the pipe, performs the `INJECTED` handshake and sends

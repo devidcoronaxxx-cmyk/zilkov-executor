@@ -56,13 +56,7 @@ create_module_stub.js
 *.bin
 *.sys
 
-# Abandoned BYOVD / kernel experiment sources (not part of the shipped flow)
-injector/driver/
-injector/injector_kernel.cpp
-injector/build_kernel.bat
-
-# Local-only experiments: debug helpers, legacy injectors and the private
-# handshake module used by release builds. Not distributed.
+# Local-only experiments: debug helpers and private handshake module. Not distributed.
 executor/module_dumper.cpp
 executor/build_dumper.bat
 executor/test_dll.cpp
@@ -73,14 +67,11 @@ executor/build_test.bat
 executor/build_test2.bat
 executor/build_test_rawrun.bat
 executor/build_token.bat
-injector/bypass/
-injector/apc_injector.cpp
-injector/hijack_injector.cpp
-injector/injector.cpp
-injector/injector_final.cpp
-injector/manual_mapper.cpp
-injector/native_injector.cpp
-injector/build.bat
+
+# Local-only injection experiments and the private loader/handshake binaries.
+# The shipped app injects in-process through native/win32.js, so nothing in
+# this folder is needed at runtime or distributed.
+injector/
 
 # OS / editor
 .DS_Store

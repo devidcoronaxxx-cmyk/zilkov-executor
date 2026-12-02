@@ -608,8 +608,14 @@ function setupIpc() {
     window.zilkov.onDllLog((m) => logConsole(`[DLL] ${m}`, 'info'));
     window.zilkov.onDllError((m) => logConsole(`[DLL Error] ${m}`, 'error'));
     window.zilkov.onExecuteResult((r) => {
-        if (r.success) logConsole(`Success: ${r.message || 'Executed'}`, 'success');
-        else logConsole(`Error: ${r.message || 'Failed'}`, 'error');
+        if (r.success) {
+            logConsole(`Success: ${r.message || 'Executed'}`, 'success');
+            showToast('Script executed', 'success');
+        } else {
+            logConsole(`Error: ${r.message || 'Failed'}`, 'error');
+            showToast('Execution failed', 'error');
+            showNotification('Execution Failed', r.message || 'Roblox is not connected.', 'error');
+        }
     });
     window.zilkov.onInjectProgress((data) => {
         if (els.injectStatus && data.message) els.injectStatus.textContent = data.message;

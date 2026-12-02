@@ -24,30 +24,44 @@
       "renderer.js",
       "index.html",
       "style.css",
+      "native/**/*",
       "plugins/**/*",
       "package.json"
     ],
+    "asarUnpack": [
+      "node_modules/koffi/**/*",
+      "node_modules/@koromix/**/*"
+    ],
     "extraResources": [
       {
-        "from": "injector",
-        "to": "injector",
-        "filter": ["**/*"]
+        "from": "injector/bypass",
+        "to": "injector/bypass",
+        "filter": [
+          "RobloxPlayerBeta.dll",
+          "supQ-Module.dll"
+        ]
       },
       {
         "from": "executor.dll",
         "to": ".",
-        "filter": ["executor.dll"]
+        "filter": [
+          "executor.dll"
+        ]
       }
     ],
     "win": {
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "icon": "assets/icon.ico",
@@ -85,5 +99,8 @@
   "devDependencies": {
     "electron": "^28.0.0",
     "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "koffi": "^3.4.0"
   }
 }

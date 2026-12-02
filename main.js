@@ -1,25 +1,20 @@
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const net = require('net');
+const os = require('os');
 const fs = require('fs').promises;
 const { spawn } = require('child_process');
 
 const PIPE_NAME = '\\\\.\\pipe\\ZilkovExecutor';
 
-function getInjectorPath() {
-    // In development: __dirname is project root
-    // In production (asar): extraResources are at process.resourcesPath
-    const base = app.isPackaged ? process.resourcesPath : __dirname;
-    const kernelPath = path.join(base, 'injector', 'injector_kernel.exe');
-    const finalPath = path.join(base, 'injector', 'injector_final.exe');
-    // Prova kernel injector (BYOVD) prima, poi fallback a user-mode manual map
-    if (require('fs').existsSync(kernelPath)) return kernelPath;
-    return finalPath;
-}
-
-function getKernelInjectorPath() {
-    const base = app.isPackaged ? process.resourcesPath : __dirname;
-    return path.join(base, 'injector', 'injector_kernel.exe');
+// Native Win32 helpers (process enumeration + DLL injection) through koffi.
+// The app never spawns console programs or PowerShell: everything is done
+// in-process via the Win32 API.
+let nativeWin = null;
+try {
+    nativeWin = require('./native/win32');
+} catch (err) {
+    console.error('[Main] Native Win32 module unavailable:', err.message);
 }
 
 function getDllPath() {
@@ -31,6 +26,7 @@ let mainWindow;
 let pipeServer;
 let dllClient;
 let isMaximized = false;
+let handshakeTimer = null;
 
 const MessageType = {
     EXECUTE: 'execute',
@@ -79,10 +75,19 @@ function createPipeServer() {
 
 function handlePipeMessage(message, socket) {
     switch (message.type) {
-        case MessageType.LOG:
+        case MessageType.LOG: {
             console.log('[DLL]', message.payload);
+            const payload = message.payload;
+            if (typeof payload === 'string' && payload.startsWith('execute:')) {
+                const code = Number(payload.slice('execute:'.length));
+                mainWindow?.webContents.send('execute-result', {
+                    success: code === 0,
+                    message: code === 0 ? 'Script executed successfully' : `Execution failed (code ${code})`,
+                });
+            }
             mainWindow?.webContents.send('dll-log', message.payload);
             break;
+        }
         case MessageType.CALLBACK:
             mainWindow?.webContents.send('script-callback', message.payload);
             break;
@@ -94,6 +99,7 @@ function handlePipeMessage(message, socket) {
             sendToDll({ type: MessageType.GETINFO, payload: { version: '8.0.0', status: 'connected', uncLevel: 8 } });
             break;
         case MessageType.INJECTED:
+            if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
             mainWindow?.webContents.send('dll-connected', message.payload.version || '1.0.0');
             mainWindow?.webContents.send('inject-complete', true);
             break;
@@ -104,89 +110,6 @@ function sendToDll(message) {
     if (dllClient && dllClient.writable) {
         dllClient.write(JSON.stringify(message) + '\n');
     }
-}
-
-function runRealInjection() {
-    return new Promise((resolve) => {
-        const dllPath = getDllPath();
-
-        if (!require('fs').existsSync(dllPath)) {
-            console.error('[Main] Executor DLL not found at:', dllPath);
-            resolve({ success: false, error: 'Executor DLL missing' });
-            return;
-        }
-
-        const injectorPath = getInjectorPath();
-        const fallbackPath = path.join(path.dirname(injectorPath), 'injector_final.exe');
-
-        const tryInject = (pathToUse, isKernel) => {
-            return new Promise((innerResolve) => {
-                if (!require('fs').existsSync(pathToUse)) {
-                    console.error('[Main] Injector not found at:', pathToUse);
-                    innerResolve({ success: false, error: 'Injector binary missing', isKernel });
-                    return;
-                }
-
-                const injector = spawn(pathToUse, [dllPath], {
-                    windowsHide: false
-                });
-
-                let stdout = '';
-                let stderr = '';
-
-                injector.stdout.on('data', (data) => {
-                    const text = data.toString();
-                    stdout += text;
-                    text.split('\n').filter(Boolean).forEach(line => {
-                        mainWindow?.webContents.send('inject-log', line);
-                    });
-                });
-                injector.stderr.on('data', (data) => {
-                    const text = data.toString();
-                    stderr += text;
-                    text.split('\n').filter(Boolean).forEach(line => {
-                        mainWindow?.webContents.send('inject-log', '[ERR] ' + line);
-                    });
-                });
-
-                injector.on('close', (code) => {
-                    console.log(`[Main] ${isKernel ? 'KERNEL' : 'USER'} injector exited with code:`, code);
-                    if (code === 0) {
-                        innerResolve({ success: true, isKernel, note: 'DLL mapped and executed' });
-                    } else {
-                        innerResolve({ success: false, error: stderr || stdout || `Exit code ${code}`, isKernel });
-                    }
-                });
-
-                injector.on('error', (err) => {
-                    console.error(`[Main] Failed to spawn ${isKernel ? 'kernel' : 'user'} injector:`, err);
-                    innerResolve({ success: false, error: err.message, isKernel });
-                });
-            });
-        };
-
-        // 1. Prova kernel injector (BYOVD dbutil_2_3)
-        tryInject(injectorPath, true).then(result => {
-            if (result.success) {
-                resolve(result);
-            } else {
-                console.log(`[Main] Kernel injector failed: ${result.error}. Trying fallback...`);
-                // 2. Fallback a user-mode manual map
-                tryInject(fallbackPath, false).then(result2 => {
-                    resolve(result2);
-                }).catch(err => {
-                    resolve({ success: false, error: err.message || 'Fallback injector failed' });
-                });
-            }
-        }).catch(err => {
-            console.log(`[Main] Kernel injector error: ${err.message}. Trying fallback...`);
-            tryInject(fallbackPath, false).then(result2 => {
-                resolve(result2);
-            }).catch(err2 => {
-                resolve({ success: false, error: err2.message || 'Fallback injector failed' });
-            });
-        });
-    });
 }
 
 // ============================================
@@ -205,33 +128,17 @@ function sha256File(file) {
     return crypto.createHash('sha256').update(fsSync.readFileSync(file)).digest('hex').toUpperCase();
 }
 
-function powershellScript(script) {
-    return new Promise((resolve) => {
-        const p = spawn('powershell', ['-NoProfile', '-Command', script], { windowsHide: true });
-        let out = '';
-        p.stdout.on('data', (d) => { out += d.toString(); });
-        p.stderr.on('data', (d) => { out += d.toString(); });
-        p.on('close', () => resolve(out));
-        p.on('error', () => resolve(out));
-    });
-}
-
-async function getRobloxProcs() {
-    const out = await powershellScript(
-        'Get-Process RobloxPlayerBeta -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id)|$($_.Path)|$(([DateTimeOffset]$_.StartTime).ToUnixTimeMilliseconds())" }'
-    );
-    return out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
-        const parts = l.split('|');
-        return { pid: Number(parts[0]), path: parts[1] || '', startMs: Number(parts[2] || 0) };
-    }).filter((x) => x.pid);
+function getRobloxProcs() {
+    if (!nativeWin) return [];
+    return nativeWin.findRobloxProcesses();
 }
 
 async function waitForRoblox(timeoutMs) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
-        const procs = await getRobloxProcs();
+        const procs = getRobloxProcs();
         if (procs.length) return procs[0];
-        await sleep(500);
+        await sleep(400);
     }
     return null;
 }
@@ -309,21 +216,18 @@ function launchRoblox(exe) {
     child.unref();
 }
 
-function runCrtInjector(injector, dll, pid) {
-    return new Promise((resolve) => {
-        const p = spawn(injector, [dll, String(pid)], { windowsHide: true });
-        let out = '';
-        p.stdout.on('data', (d) => {
-            const t = d.toString(); out += t;
-            t.split('\n').filter(Boolean).forEach((l) => mainWindow?.webContents.send('inject-log', l));
-        });
-        p.stderr.on('data', (d) => {
-            const t = d.toString(); out += t;
-            t.split('\n').filter(Boolean).forEach((l) => mainWindow?.webContents.send('inject-log', '[ERR] ' + l));
-        });
-        p.on('close', (code) => resolve({ ok: code === 0, code, out }));
-        p.on('error', (err) => resolve({ ok: false, code: -1, out: err.message }));
-    });
+function injectExecutor(dll, pid) {
+    if (!nativeWin) {
+        return { ok: false, out: 'Native injection module unavailable' };
+    }
+    mainWindow?.webContents.send('inject-log', `Injecting ${path.basename(dll)} into PID ${pid}...`);
+    const result = nativeWin.injectDll(pid, dll);
+    if (result.ok) {
+        mainWindow?.webContents.send('inject-log', 'LoadLibraryW returned successfully');
+        return { ok: true, code: 0, out: '' };
+    }
+    mainWindow?.webContents.send('inject-log', '[ERR] ' + result.error);
+    return { ok: false, code: result.exitCode || -1, out: result.error };
 }
 
 async function stageGameFiles() {
@@ -341,12 +245,11 @@ async function stageGameFiles() {
 async function runRealInjectionV2() {
     try {
         const base = app.isPackaged ? process.resourcesPath : __dirname;
-        const injector = path.join(base, 'injector', 'crt_injector.exe');
         const ourDll = path.join(base, 'executor.dll');
         if (!fsSync.existsSync(ourDll)) return { success: false, error: 'Executor DLL missing' };
-        if (!fsSync.existsSync(injector)) return { success: false, error: 'crt_injector.exe missing' };
+        if (!nativeWin) return { success: false, error: 'Native injection module unavailable' };
 
-        let target = (await getRobloxProcs())[0] || null;
+        let target = getRobloxProcs()[0] || null;
         let dir = target && target.path ? path.dirname(target.path) : null;
         if (!dir) {
             const versions = findVersionDirs();
@@ -372,8 +275,8 @@ async function runRealInjectionV2() {
         }
 
         mainWindow?.webContents.send('inject-progress', { message: 'Injecting executor into Roblox...', progress: 55 });
-        const result = await runCrtInjector(injector, files.zilkov, target.pid);
-        if (!result.ok) return { success: false, error: result.out || ('injector exit ' + result.code) };
+        const result = injectExecutor(files.zilkov, target.pid);
+        if (!result.ok) return { success: false, error: result.out || ('injection failed (' + result.code + ')') };
         return { success: true, note: 'Injected into PID ' + target.pid };
     } catch (e) {
         return { success: false, error: e.message };
@@ -412,11 +315,33 @@ function createWindow() {
     mainWindow.on('maximize', () => { isMaximized = true; mainWindow?.webContents.send('window-maximized', true); });
     mainWindow.on('unmaximize', () => { isMaximized = false; mainWindow?.webContents.send('window-maximized', false); });
 
-    // DevTools for debugging
-    mainWindow.webContents.openDevTools({ mode: 'detach' });
+    // DevTools only for local debugging, never in the packaged app.
+    if (!app.isPackaged || process.env.ZILKOV_DEBUG === '1') {
+        mainWindow.webContents.openDevTools({ mode: 'detach' });
+    }
 }
 
 app.whenReady().then(async () => {
+    // Diagnostic entry point used by packaging checks. It exercises the native
+    // layer without opening a window: `Zilkov Executor.exe --native-selftest`.
+    if (process.argv.includes('--native-selftest')) {
+        const lines = [];
+        try {
+            lines.push('koffi=' + require('koffi').version);
+            lines.push('processes=' + nativeWin.listProcesses().length);
+            lines.push('roblox=' + JSON.stringify(nativeWin.findRobloxProcesses().map((p) => p.pid)));
+        } catch (err) {
+            lines.push('error=' + (err && err.message ? err.message : String(err)));
+        }
+        try {
+            require('fs').writeFileSync(path.join(os.tmpdir(), 'zilkov_selftest.txt'), lines.join('\n'), 'utf8');
+        } catch (err) {
+            /* ignore */
+        }
+        app.quit();
+        return;
+    }
+
     createPipeServer();
     createWindow();
     stageGameFiles();
@@ -515,12 +440,23 @@ ipcMain.on('inject-dll', async (event, options) => {
     const result = await runRealInjectionV2();
 
     if (result.success) {
-        mainWindow?.webContents.send('inject-progress', { message: 'DLL mapped successfully. Waiting for handshake...', progress: 90 });
+        mainWindow?.webContents.send('inject-progress', { message: 'Injected. Waiting for the client...', progress: 90 });
         if (result.note) {
             console.log('[Main] Note:', result.note);
         }
-        // DLL will connect to pipe and send INJECTED message, triggering dll-connected
+        // The DLL connects to the pipe and sends INJECTED. If that never
+        // arrives the injection is not usable, so surface a real failure.
+        if (handshakeTimer) clearTimeout(handshakeTimer);
+        handshakeTimer = setTimeout(() => {
+            handshakeTimer = null;
+            if (!dllClient) {
+                mainWindow?.webContents.send('inject-progress', { message: 'The client did not respond', progress: 100 });
+                mainWindow?.webContents.send('inject-complete', false);
+                mainWindow?.webContents.send('dll-error', 'DLL injected but never connected. Roblox may have blocked it.');
+            }
+        }, 20000);
     } else {
+        if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
         mainWindow?.webContents.send('inject-progress', { message: `Injection failed: ${result.error}`, progress: 100 });
         mainWindow?.webContents.send('inject-complete', false);
         mainWindow?.webContents.send('dll-error', result.error);
@@ -529,12 +465,15 @@ ipcMain.on('inject-dll', async (event, options) => {
 
 // Script execution
 ipcMain.on('execute-script', (event, script) => {
+    if (!dllClient || !dllClient.writable) {
+        mainWindow?.webContents.send('execute-result', {
+            success: false,
+            message: 'Roblox is not connected. Inject first.',
+        });
+        return;
+    }
     console.log('[Main] Execute script:', script.substring(0, 100) + '...');
     sendToDll({ type: MessageType.EXECUTE, payload: script });
-    // Simulate result
-    setTimeout(() => {
-        mainWindow?.webContents.send('execute-result', { success: true, message: 'Script executed successfully' });
-    }, 100);
 });
 
 ipcMain.on('get-info', () => {
