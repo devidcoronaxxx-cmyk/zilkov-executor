@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Zilkov</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body { width: 100%; height: 100%; overflow: hidden; background: #111111; color: #E4E4E4; font-family: 'JetBrains Mono', 'Fira Code', Consolas, monospace; font-size: 13px; }
+
+        .app { width: 100vw; height: 100vh; background: #111111; display: flex; flex-direction: column; overflow: hidden; }
+
+        /* ===== HEADER ===== */
+        .header {
+            height: 34px;
+            background: #161616;
+            background-image: 
+                radial-gradient(ellipse 80% 50% at 50% -20%, rgba(30,30,30,0.4) 0%, transparent 50%),
+                radial-gradient(circle at 20% 80%, rgba(25,25,25,0.3) 0%, transparent 40%),
+                radial-gradient(circle at 80% 20%, rgba(25,25,25,0.2) 0%, transparent 30%);
+            border-bottom: 1px solid #1F1F1F;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 16px;
+            -webkit-app-region: drag;
+            flex-shrink: 0;
+        }
+        .header-title { font-size: 13px; font-weight: 600; color: #FFFFFF; letter-spacing: -0.3px; -webkit-app-region: drag; }
+        .header-controls { display: flex; gap: 0; -webkit-app-region: no-drag; }
+        .win-btn {
+            width: 46px; height: 34px;
+            background: transparent; border: none;
+            color: #888; font-size: 11px; font-weight: 600;
+            cursor: pointer; display: flex; align-items: center; justify-content: center;
+            transition: background 0.1s, color 0.1s;
+        }
+        .win-btn:hover { background: #252525; color: #FFF; }
+        .win-btn.close:hover { background: #C42B1C; color: #FFF; }
+
+        /* ===== MAIN CONTENT AREA (Editor + Side Panel) ===== */
+        .main-content-area { flex: 1; display: flex; overflow: hidden; position: relative; min-height: 0; }
+
+        /* ===== MAIN CONTENT (Editor + Side Panel) ===== */
+        .main-content { flex: 1; display: flex; overflow: hidden; position: relative; min-height: 0; }
+
+        /* ===== EDITOR AREA (75%) ===== */
+        .editor-area {
+            flex: 0 0 75%;
+            background: #111111;
+            border-right: 1px solid #1F1F1F;
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+        }
+
+        /* Tab Bar */
+        .tab-bar {
+            height: 32px;
+            background: #161616;
+            border-bottom: 1px solid #1F1F1F;
+            display: flex;
+            align-items: center;
+            padding: 0 8px;
+            gap: 4px;
+            flex-shrink: 0;
+        }
+        .tab {
+            height: 24px;
+            background: #1E1E1E;
+            border: 1px solid #2C2C2C;
+            border-bottom: none;
+            border-radius: 6px 6px 0 0;
+            padding: 0 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: #A0A0A0;
+            font-size: 12px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.1s;
+        }
+        .tab.active { background: #111111; color: #FFF; border-color: #2C2C2C; }
+        .tab:hover:not(.active) { background: #252525; color: #D0D0D0; }
+        .tab-close { width: 14px; height: 14px; display: flex; align-items: center; justify-content: center; border-radius: 3px; color: #666; font-size: 10px; background: transparent; border: none; cursor: pointer; opacity: 0; transition: opacity 0.1s; }
+        .tab:hover .tab-close { opacity: 1; }
+        .tab-close:hover { background: #333; color: #FFF; }
+        .tab-add {
+            width: 24px; height: 24px;
+            background: #1E1E1E;
+            border: 1px solid #2C2C2C;
+            border-radius: 6px;
+            color: #888; font-size: 16px; font-weight: 600;
+            cursor: pointer; display: flex; align-items: center; justify-content: center;
+            margin-left: auto;
+            transition: all 0.1s;
+        }
+        .tab-add:hover { background: #252525; color: #60A5FA; border-color: #60A5FA; }
+
+        /* Editor */
+        .editor-wrapper { flex: 1; display: flex; overflow: hidden; min-height: 0; }
+        .line-numbers {
+            width: 52px;
+            background: #0D0D0D;
+            border-right: 1px solid #1F1F1F;
+            color: #444;
+            font-family: inherit;
+            font-size: 13px;
+            line-height: 20px;
+            text-align: right;
+            padding: 12px 8px;
+            user-select: none;
+            overflow: hidden;
+            flex-shrink: 0;
+        }
+        .code-editor {
+            flex: 1;
+            background: #111111;
+            border: none;
+            outline: none;
+            color: #E4E4E4;
+            font-family: inherit;
+            font-size: 13px;
+            line-height: 20px;
+            padding: 12px 16px;
+            resize: none;
+            caret-color: #60A5FA;
+        }
+        .code-editor::placeholder { color: #3A3A3A; }
+        .code-editor::selection { background: rgba(96, 165, 250, 0.3); }
+
+        /* ===== RIGHT PANEL (25%) ===== */
+        .side-panel {
+            width: 25%;
+            min-width: 260px;
+            max-width: 340px;
+            background: #161616;
+            border-left: 1px solid #1F1F1F;
+            display: flex;
+            flex-direction: column;
+            flex-shrink: 0;
+            transition: width 0.2s ease, min-width 0.2s ease;
+        }
+        .side-panel.collapsed { width: 0; min-width: 0; border-left: none; }
+
+        .panel-header {
+            height: 40px;
+            padding: 0 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #1F1F1F;
+            flex-shrink: 0;
+        }
+        .panel-title { font-size: 12px; font-weight: 600; color: #FFF; letter-spacing: 0.5px; text-transform: uppercase; }
+        .panel-toggle {
+            width: 28px; height: 28px;
+            background: #1E1E1E;
+            border: 1px solid #2C2C2C;
+            border-radius: 6px;
+            color: #888;
+            cursor: pointer;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 12px;
+            transition: all 0.1s;
+        }
+        .panel-toggle:hover { background: #252525; color: #60A5FA; border-color: #60A5FA; }
+        .panel-toggle.collapsed { transform: rotate(180deg); }
+
+        .panel-search {
+            height: 40px;
+            padding: 8px 12px;
+            border-bottom: 1px solid #1F1F1F;
+            flex-shrink: 0;
+        }
+        .search-input {
+            width: 100%; height: 100%;
+            background: #111111;
+            border: 1px solid #2C2C2C;
+            border-radius: 6px;
+            padding: 0 12px 0 36px;
+            color: #E4E4E4;
+            font-family: inherit;
+            font-size: 12px;
+            outline: none;
+            transition: border-color 0.1s;
+        }
+        .search-input:focus { border-color: #60A5FA; }
+        .search-input::placeholder { color: #555; }
+        .search-wrapper { position: relative; }
+        .search-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #555; font-size: 13px; pointer-events: none; }
+
+        .script-list { flex: 1; overflow-y: auto; padding: 8px 6px; }
+        
+        /* Featured header */
+        .featured-header { padding: 8px 12px 4px; flex-shrink: 0; }
+        .featured-title { font-size: 11px; font-weight: 600; color: #888; text-transform: uppercase; letter-spacing: 0.5px; }
+        .featured-subtitle { font-size: 10px; color: #666; margin-top: 2px; }
+        
+        .search-results-header { padding: 8px 12px 4px; flex-shrink: 0; }
+        .search-title { font-size: 11px; font-weight: 600; color: #888; text-transform: uppercase; letter-spacing: 0.5px; }
+        
+        .featured-list, .script-list-container { flex: 1; overflow-y: auto; padding: 0 6px; }
+        
+        /* Script items */
+        .script-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background 0.1s;
+        }
+        .script-item:hover { background: #1E1E1E; }
+        .script-item.active { background: #1E1E1E; }
+        .script-item.featured { padding: 12px; }
+        
+        .script-icon {
+            width: 20px; height: 20px;
+            background: #60A5FA;
+            border-radius: 4px;
+            display: flex; align-items: center; justify-content: center;
+            flex-shrink: 0;
+            margin-top: 1px;
+        }
+        .script-icon svg { width: 12px; height: 12px; color: #0D0D0D; }
+        
+        .script-info { flex: 1; min-width: 0; }
+        .script-name { 
+            font-size: 13px; font-weight: 500; color: #FFF; 
+            white-space: normal; overflow: hidden; text-overflow: ellipsis;
+            display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+            line-height: 1.4; margin-bottom: 4px;
+        }
+        .script-desc { 
+            font-size: 11px; color: #888; 
+            white-space: normal; overflow: hidden; text-overflow: ellipsis;
+            display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+            line-height: 1.3; margin-bottom: 4px;
+        }
+        .script-meta { 
+            font-size: 10px; color: #666; 
+        }
+        .verified-badge { color: #22C55E; font-weight: 600; }
+        
+        .script-actions { display: flex; gap: 6px; flex-shrink: 0; }
+        .script-exec, .script-preview {
+            width: 26px; height: 26px;
+            background: #1E1E1E;
+            border: 1px solid #2C2C2C;
+            border-radius: 6px;
+            color: #888;
+            cursor: pointer;
+            display: flex; align-items: center; justify-content: center;
+            transition: all 0.1s;
+        }
+        .script-exec:hover { background: #60A5FA; border-color: #60A5FA; color: #0D0D0D; }
+        .script-preview:hover { background: #3B82F6; border-color: #3B82F6; color: #FFF; }
+        .script-exec svg, .script-preview svg { width: 12px; height: 12px; }
+        
+        .script-item:hover .script-exec, .script-item:hover .script-preview { opacity: 1; }
+        
+        .loading-scripts, .empty-hub { 
+            padding: 40px 20px; text-align: center; color: #666; font-size: 12px; 
+        }
+
+        /* ===== FOOTER ===== */
+        .footer {
+            height: 44px;
+            background: #161616;
+            border-top: 1px solid #1F1F1F;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 16px;
+            flex-shrink: 0;
+        }
+        .footer-left { display: flex; align-items: center; gap: 10px; }
+        .footer-right { display: flex; align-items: center; gap: 8px; }
+
+        .btn {
+            height: 30px;
+            background: #1E1E1E;
+            border: 1px solid #2C2C2C;
+            border-radius: 6px;
+            padding: 0 14px;
+            color: #CCC;
+            font-family: inherit;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            transition: all 0.1s;
+        }
+        .btn:hover { background: #252525; color: #FFF; border-color: #3A3A3A; }
+        .btn:active { background: #1A1A1A; }
+        .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+
+        .btn-primary { background: #60A5FA; border-color: #60A5FA; color: #0D0D0D; }
+        .btn-primary:hover { background: #3B82F6; border-color: #3B82F6; }
+
+        .attach-btn { position: relative; }
+        .attach-btn.active { background: #60A5FA; border-color: #60A5FA; color: #0D0D0D; }
+
+        /* Toggle Switch */
+        .toggle-wrap { display: flex; align-items: center; gap: 8px; }
+        .toggle-label { font-size: 11px; color: #888; font-weight: 500; }
+        .toggle {
+            width: 36px; height: 20px;
+            background: #2C2C2C;
+            border-radius: 10px;
+            border: none;
+            cursor: pointer;
+            position: relative;
+            transition: background 0.2s;
+        }
+        .toggle.active { background: #60A5FA; }
+        .toggle::after {
+            content: '';
+            position: absolute;
+            top: 2px; left: 2px;
+            width: 16px; height: 16px;
+            background: #FFF;
+            border-radius: 50%;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+            transition: transform 0.2s;
+        }
+        .toggle.active::after { transform: translateX(16px); }
+
+        /* ===== SCROLLBARS ===== */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #2C2C2C; border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+        ::-webkit-scrollbar-thumb:hover { background: #3A3A3A; }
+        ::-webkit-scrollbar-corner { background: transparent; }
+
+        /* ===== TERMINAL (Bottom Full-Width) ===== */
+        .terminal-panel {
+            background: #0D0D0D;
+            border-top: 1px solid #1F1F1F;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .terminal-panel.collapsed .terminal-output { display: none; }
+        .terminal-panel.collapsed { height: 28px; min-height: 28px; }
+        .terminal-panel:not(.collapsed) { height: 200px; min-height: 200px; }
+        
+        .terminal-header {
+            height: 28px;
+            background: #161616;
+            border-bottom: 1px solid #1F1F1F;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 16px;
+            flex-shrink: 0;
+        }
+        .terminal-title { font-size: 11px; font-weight: 600; color: #888; text-transform: uppercase; letter-spacing: 0.5px; }
+        .terminal-controls { display: flex; gap: 4px; }
+        .terminal-btn {
+            width: 22px; height: 22px;
+            background: #1E1E1E;
+            border: 1px solid #2C2C2C;
+            border-radius: 4px;
+            color: #888;
+            cursor: pointer;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 10px;
+            transition: all 0.1s;
+        }
+        .terminal-btn:hover { background: #252525; color: #60A5FA; border-color: #60A5FA; }
+        
+        .terminal-output {
+            flex: 1;
+            overflow-y: auto;
+            padding: 8px 16px;
+            font-family: 'JetBrains Mono', Consolas, monospace;
+            font-size: 11px;
+            line-height: 1.5;
+            color: #A0A0A0;
+        }
+        .terminal-line { display: flex; gap: 8px; margin-bottom: 2px; }
+        .terminal-time { color: #555; flex-shrink: 0; }
+        .terminal-type-info { color: #60A5FA; }
+        .terminal-type-success { color: #22C55E; }
+        .terminal-type-error { color: #EF4444; }
+        .terminal-type-warn { color: #FBBF24; }
+        .terminal-type-dim { color: #666; }
+
+        /* ===== TOASTS ===== */
+        .toast-container { position: fixed; bottom: 20px; right: 20px; z-index: 200; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+        .toast { background: #1E1E1E; border: 1px solid #2C2C2C; border-radius: 6px; padding: 10px 14px; font-size: 12px; color: #E4E4E4; box-shadow: 0 4px 16px rgba(0,0,0,0.4); transform: translateX(120%); opacity: 0; transition: all 0.3s; pointer-events: auto; display: flex; align-items: center; gap: 10px; min-width: 240px; }
+        .toast.show { transform: translateX(0); opacity: 1; }
+        .toast.success { border-left: 3px solid #22C55E; }
+        .toast.error { border-left: 3px solid #EF4444; }
+        .toast.info { border-left: 3px solid #60A5FA; }
+
+        /* ===== MODAL ===== */
+        .modal { position: fixed; inset: 0; z-index: 150; display: none; align-items: center; justify-content: center; }
+        .modal.visible { display: flex; }
+        .modal-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,0.6); }
+        .modal-box { position: relative; background: #1E1E1E; border: 1px solid #2C2C2C; border-radius: 8px; padding: 24px 28px; min-width: 320px; max-width: 440px; }
+        .modal-box h3 { font-size: 14px; font-weight: 600; color: #FFF; margin-bottom: 8px; }
+        .modal-box p { font-size: 12px; color: #AAA; margin-bottom: 20px; line-height: 1.5; }
+        .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+        .btn-ghost { background: transparent; border: 1px solid #2C2C2C; color: #CCC; }
+        .btn-ghost:hover { background: #252525; }
+    </style>
+</head>
+<body>
+    <div class="app">
+        <!-- HEADER -->
+        <header class="header">
+            <div class="header-title">Zilkov</div>
+            <div class="header-controls">
+                <button class="win-btn" id="minBtn" title="Minimize">−</button>
+                <button class="win-btn" id="maxBtn" title="Maximize">□</button>
+                <button class="win-btn close" id="closeBtn" title="Close">×</button>
+            </div>
+        </header>
+
+        <!-- MAIN CONTENT AREA -->
+        <div class="main-content-area">
+            <!-- MAIN CONTENT -->
+            <div class="main-content">
+                <!-- EDITOR AREA (75%) -->
+                <section class="editor-area">
+                    <div class="tab-bar" id="tabBar">
+                        <div class="tab active" data-tab="1">
+                            <span>Untitled</span>
+                            <button class="tab-close" data-tab="1">×</button>
+                        </div>
+                        <button class="tab-add" id="addTab" title="New Tab">+</button>
+                    </div>
+                    <div class="editor-wrapper">
+                        <div class="line-numbers" id="lineNumbers">1</div>
+                        <textarea class="code-editor" id="codeEditor" spellcheck="false" placeholder="-- Zilkov Executor v8.0.0\n-- Level 8 UNC | 100% sUNC\n\nprint(\"Hello, Zilkov!\")"></textarea>
+                    </div>
+                </section>
+
+                <!-- SIDE PANEL (25%) -->
+                <aside class="side-panel" id="sidePanel">
+                    <div class="panel-header">
+                        <span class="panel-title">Scripts</span>
+                        <button class="panel-toggle" id="panelToggle" title="Toggle Panel">›</button>
+                    </div>
+                    <div class="panel-search">
+                        <div class="search-wrapper">
+                            <span class="search-icon">🔍</span>
+                            <input type="text" class="search-input" id="panelSearch" placeholder="Search scripts..." spellcheck="false">
+                        </div>
+                    </div>
+                    <div class="script-list" id="scriptList"></div>
+                </aside>
+            </div>
+        </div>
+
+        <!-- FOOTER -->
+        <footer class="footer">
+            <div class="footer-left">
+                <button class="btn attach-btn" id="attachBtn" title="Attach (F5)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="M12 5v14"/><circle cx="12" cy="12" r="3"/></svg>
+                    <span>Attach</span>
+                </button>
+                <div class="toggle-wrap">
+                    <span class="toggle-label">Auto-Inject</span>
+                    <button class="toggle" id="autoInjectToggle" aria-label="Auto Inject"></button>
+                </div>
+            </div>
+            <div class="footer-right">
+                <button class="btn btn-primary" id="runBtn" title="Execute (F6)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                    <span>Execute</span>
+                </button>
+                <button class="btn" id="clearBtn" title="Clear (F7)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>Clear</span>
+                </button>
+                <button class="btn" id="openBtn" title="Open (Ctrl+O)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    <span>Open</span>
+                </button>
+                <button class="btn" id="saveBtn" title="Save (Ctrl+S)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                    <span>Save</span>
+                </button>
+            </div>
+        </footer>
+
+        <!-- TERMINAL (Below Footer, Full-Width Bottom) -->
+        <div class="terminal-panel collapsed" id="terminalPanel">
+            <div class="terminal-header" id="terminalHeader">
+                <span class="terminal-title">Terminal</span>
+                <div class="terminal-controls">
+                    <button class="terminal-btn" id="termClear" title="Clear">✕</button>
+                    <button class="terminal-btn" id="termToggle" title="Toggle">▲</button>
+                </div>
+            </div>
+            <div class="terminal-output" id="terminalOutput"></div>
+        </div>
+    </div>
+
+    <!-- TOAST CONTAINER -->
+    <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+    <!-- MODAL -->
+    <div class="modal" id="modal" role="dialog" aria-modal="true">
+        <div class="modal-backdrop"></div>
+        <div class="modal-box">
+            <h3 id="modalTitle"></h3>
+            <p id="modalMessage"></p>
+            <div class="modal-actions">
+                <button class="btn btn-ghost" id="modalCancel">Cancel</button>
+                <button class="btn btn-primary" id="modalConfirm">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- HIDDEN FILE INPUTS -->
+    <input type="file" id="fileLoadInput" accept=".lua,.luau,.txt" style="display:none">
+    <input type="file" id="configImportInput" accept=".json" style="display:none">
+
+    <script src="renderer.js"></script>
+</body>
+</html>

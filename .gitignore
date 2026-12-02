@@ -1,0 +1,90 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build output
+dist/
+build/
+out/
+.next/
+website/.next/
+website/out/
+*.tsbuildinfo
+
+# Native / compiled artefacts
+*.obj
+*.o
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.map
+*.res
+
+# Lua source archive + prebuilt library
+executor/lua/*.tar.gz
+executor/lua/lua-5.4.6/src/*.obj
+executor/lua/lua-5.4.6/src/*.lib
+executor/lua/lua-5.4.6/src/lua
+executor/lua/lua-5.4.6/src/luac
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+website/.env.local
+
+# Logs & runtime data
+*.log
+logs/
+*.pid
+
+# Local scratch / third-party dumps not part of the project
+release-repo/
+dumper_src/
+rmm_src/
+injector_src/
+cmake-*/
+.freebuff/
+opencode.json.txt
+debug_content.py
+fix_dllmain*.py
+create_module_stub.js
+*.bin
+*.sys
+
+# Abandoned BYOVD / kernel experiment sources (not part of the shipped flow)
+injector/driver/
+injector/injector_kernel.cpp
+injector/build_kernel.bat
+
+# Local-only experiments: debug helpers, legacy injectors and the private
+# handshake module used by release builds. Not distributed.
+executor/module_dumper.cpp
+executor/build_dumper.bat
+executor/test_dll.cpp
+executor/test_dll2.cpp
+executor/test_rawrun.cpp
+executor/test_token.cpp
+executor/build_test.bat
+executor/build_test2.bat
+executor/build_test_rawrun.bat
+executor/build_token.bat
+injector/bypass/
+injector/apc_injector.cpp
+injector/hijack_injector.cpp
+injector/injector.cpp
+injector/injector_final.cpp
+injector/manual_mapper.cpp
+injector/native_injector.cpp
+injector/build.bat
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
