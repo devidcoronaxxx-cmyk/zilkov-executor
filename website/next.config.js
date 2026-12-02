@@ -4,6 +4,15 @@ const nextConfig = {
     unoptimized: true,
   },
   trailingSlash: true,
+  async redirects() {
+    return [
+      {
+        source: '/source',
+        destination: 'https://github.com/devidcoronaxxx-cmyk/zilkov-executor',
+        permanent: false,
+      },
+    ]
+  },
 }
 
 module.exports = nextConfig
