@@ -315,8 +315,8 @@ function createWindow() {
     mainWindow.on('maximize', () => { isMaximized = true; mainWindow?.webContents.send('window-maximized', true); });
     mainWindow.on('unmaximize', () => { isMaximized = false; mainWindow?.webContents.send('window-maximized', false); });
 
-    // DevTools only for local debugging, never in the packaged app.
-    if (!app.isPackaged || process.env.ZILKOV_DEBUG === '1') {
+    // DevTools only for local debugging, never by default.
+    if (process.env.ZILKOV_DEBUG === '1') {
         mainWindow.webContents.openDevTools({ mode: 'detach' });
     }
 }

@@ -9,7 +9,7 @@ const state = {
     panelCollapsed: false,
     terminalOpen: true,
     tabs: [
-        { id: 1, name: 'Welcome', content: '-- Welcome to Zilkov Executor 8.0.0\n-- Level 8 UNC | 100% sUNC\n--\n-- 1. Press Attach (F5) to inject into Roblox\n-- 2. Write or paste a script in this tab\n-- 3. Press Run (F6) to execute it\n--\n-- Shortcuts: F5 Attach | F6 Run | F7 Clear | Ctrl+O Open | Ctrl+S Save\n\nprint("Hello, Zilkov!")', dirty: false },
+        { id: 1, name: 'Welcome', content: '-- Welcome to Zilkov Executor 8.0.0\n-- Open-source Roblox Lua executor | partial UNC coverage\n-- Detection is not guaranteed: Byfron updates constantly, bans are possible.\n--\n-- 1. Press Attach (F5) to inject into Roblox\n-- 2. Write or paste a script in this tab\n-- 3. Press Run (F6) to execute it\n--\n-- Shortcuts: F5 Attach | F6 Run | F7 Clear | Ctrl+O Open | Ctrl+S Save\n\nprint("Hello, Zilkov!")', dirty: false },
         { id: 2, name: 'Untitled 1', content: '', dirty: false },
     ],
     activeTabId: 2,
@@ -473,7 +473,7 @@ function renderFeaturedScripts() {
     header.className = 'featured-header';
     header.innerHTML = `
         <span class="featured-title">Featured Scripts</span>
-        <span class="featured-subtitle">Popular & verified scripts</span>
+        <span class="featured-subtitle">Popular scripts</span>
     `;
     els.scriptList.appendChild(header);
     
@@ -804,7 +804,7 @@ async function init() {
     }
 
     logConsole('Zilkov Executor v8.0.0 initialized', 'info');
-    logConsole('Level 8 UNC | 100% sUNC', 'info');
+    logConsole('Open-source Lua executor | partial UNC coverage', 'info');
     logConsole('Press Attach (F5) to connect', 'dim');
     logConsole('Shortcuts: F5=Attach, F6=Execute, F7=Clear, Ctrl+O=Open, Ctrl+S=Save', 'dim');
 

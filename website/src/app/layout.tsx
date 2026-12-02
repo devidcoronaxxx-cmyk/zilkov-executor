@@ -2,13 +2,13 @@ import type { Metadata } from 'next'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Zilkov Executor - Level 8 Roblox Script Executor',
-  description: 'Zilkov Executor - Premium Level 8 Roblox Script Executor with 100% UNC support. Advanced injection technology, built-in script hub, and premium features.',
+  title: 'Zilkov Executor - Open-source Roblox Script Executor',
+  description: 'Zilkov Executor - an open-source Roblox Lua script executor for Windows. Native injection and a built-in script hub. Partial UNC coverage; use at your own risk.',
   keywords: ['roblox', 'executor', 'script', 'lua', 'luau', 'zilkov', 'roblox exploit'],
   authors: [{ name: 'Zilkov Team' }],
   openGraph: {
-    title: 'Zilkov Executor - Level 8 Roblox Script Executor',
-    description: 'Premium Level 8 Roblox Script Executor with 100% UNC support',
+    title: 'Zilkov Executor - Open-source Roblox Script Executor',
+    description: 'Open-source Roblox Lua script executor for Windows. Partial UNC coverage; use at your own risk.',
     type: 'website',
     locale: 'en_US',
     siteName: 'Zilkov Executor',
@@ -16,7 +16,7 @@ export const metadata: Metadata = {
   twitter: {
     card: 'summary_large_image',
     title: 'Zilkov Executor',
-    description: 'Level 8 Roblox Script Executor',
+    description: 'Open-source Roblox Lua script executor for Windows',
   },
   robots: {
     index: true,

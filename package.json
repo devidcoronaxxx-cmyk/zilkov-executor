@@ -1,7 +1,7 @@
 {
   "name": "zilkov-executor",
   "version": "8.0.0",
-  "description": "Zilkov Executor — Level 8 | 100% UNC | 100% sUNC — Premium Roblox Script Executor",
+  "description": "Zilkov Executor — an open-source Roblox Lua script executor for Windows (partial UNC coverage; use at your own risk)",
   "main": "main.js",
   "scripts": {
     "start": "electron .",

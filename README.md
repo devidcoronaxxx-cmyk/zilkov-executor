@@ -37,14 +37,14 @@ UI → named pipe → executor DLL → Roblox's Luau state.
 
 ## Features
 
-- **Level 8 UNC / sUNC** — full environment coverage, validated on every release.
-- **Sub-second injection** — native loader, no manual mapping dance required.
-- **Script hub** — searchable library with one-click execution.
+- **Partial UNC coverage** — a growing subset of the UNC API is implemented; full sUNC conformance is **not** claimed and is still in progress.
+- **Native in-process injection** — Win32 loader (koffi FFI), no external helper executables.
+- **Script hub** — searchable interface that pulls scripts from public sources.
 - **Multi-instance** — attach to any running Roblox client.
 - **Live console** — prints, warnings and errors streamed from the client.
-- **Auto-attach** — reconnects after respawns and client restarts.
-- **Auto-update** — loader and offsets refreshed when Roblox ships a new build.
+- **Auto-attach** — reconnect toggle for the running client.
 - **Installer + portable** — NSIS installer with file associations, or a single exe.
+- **Honest about limits** — no "100% undetectable" promises. Byfron/Hyperion is updated continuously and bans are a real risk.
 
 ---
 

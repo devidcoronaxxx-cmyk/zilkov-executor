@@ -108,16 +108,16 @@ const navLinks = [
 ]
 
 const stats = [
-  { value: '100%', label: 'UNC pass rate' },
-  { value: '100%', label: 'sUNC pass rate' },
-  { value: '5,200+', label: 'Community scripts' },
+  { value: 'Open', label: 'Source code' },
+  { value: 'Partial', label: 'UNC coverage' },
+  { value: 'Win', label: 'Windows 10 / 11' },
   { value: '<1s', label: 'Injection time' },
 ]
 
 const features: { title: string; description: string; icon: ReactNode; span?: boolean }[] = [
   {
-    title: 'Full UNC Level 8',
-    description: 'Every function, property and metatable a script could ask for. 100% UNC and sUNC validated on each release.',
+    title: 'Built for Lua',
+    description: 'A broad and growing subset of the UNC API is implemented. Full sUNC conformance is not claimed yet — see the docs for the current status.',
     icon: <Icon.shield className="h-6 w-6" />,
     span: true,
   },
@@ -128,7 +128,7 @@ const features: { title: string; description: string; icon: ReactNode; span?: bo
   },
   {
     title: 'Script hub built in',
-    description: 'Thousands of verified scripts with search, tags and one-click execution.',
+    description: 'A searchable hub that pulls scripts from public sources, with tags and one-click execution.',
     icon: <Icon.layers className="h-6 w-6" />,
   },
   {
@@ -142,8 +142,8 @@ const features: { title: string; description: string; icon: ReactNode; span?: bo
     icon: <Icon.terminal className="h-6 w-6" />,
   },
   {
-    title: 'Auto-updating',
-    description: 'New Roblox build? Zilkov refreshes offsets and the loader before you notice.',
+    title: 'Kept up to date',
+    description: 'Offsets are refreshed by hand when Roblox ships a new build, and a release is tagged once verified. No silent auto-updates.',
     icon: <Icon.sparkles className="h-6 w-6" />,
   },
 ]
@@ -162,7 +162,7 @@ const codeLines: { n: number; content: ReactNode }[] = [
 const consoleLines = [
   { time: '00:00', type: 'info', text: 'Attaching to RobloxPlayerBeta.exe' },
   { time: '00:01', type: 'ok', text: 'Injected • build 0.748.0.10422' },
-  { time: '00:01', type: 'dim', text: 'UNC 100% • sUNC 100%' },
+  { time: '00:01', type: 'dim', text: 'UNC coverage: partial' },
   { time: '00:02', type: 'ok', text: 'loaded by Zilkov' },
 ]
 
@@ -180,7 +180,7 @@ const faqs = [
   },
   {
     q: 'Which Roblox versions are supported?',
-    a: 'Every current Windows client. Offsets and the loader are refreshed automatically when Roblox ships a new build, typically within hours.',
+    a: 'Built for current Windows clients. When Roblox ships a new build, offsets and the loader may need an update — check the releases page for a matching version before injecting.',
   },
   {
     q: 'Do I need to disable my antivirus?',
@@ -188,7 +188,7 @@ const faqs = [
   },
   {
     q: 'Installer or portable?',
-    a: 'The installer adds start-menu shortcuts, file associations for .lua/.luau and auto-updates. The portable build is a single executable that leaves no traces.',
+    a: 'The installer adds start-menu shortcuts and file associations for .lua/.luau. The portable build is a single executable you can run without installing.',
   },
   {
     q: 'Do I need Python, Node.js or a terminal?',
@@ -293,7 +293,7 @@ export default function Home() {
           <div className="text-center lg:text-left">
             <div className={`mb-6 inline-flex items-center gap-2 rounded-full border border-accent/25 bg-accent-dim px-4 py-1.5 text-xs font-semibold text-accent ${mounted ? 'animate-fade-in' : 'opacity-0'}`}>
               <Icon.sparkles className="h-3.5 w-3.5" />
-              Level 8 UNC — 100% sUNC verified
+              Open-source · Windows Lua executor
             </div>
 
             <h1 className={`text-balance text-[2.9rem] font-bold leading-[1.02] tracking-tight sm:text-6xl lg:text-[4.6rem] ${mounted ? 'animate-slide-up' : 'opacity-0'}`}>
@@ -303,9 +303,9 @@ export default function Home() {
             </h1>
 
             <p className={`mx-auto mt-6 max-w-xl text-balance text-lg leading-relaxed text-fg-muted lg:mx-0 ${mounted ? 'animate-slide-up opacity-0 delay-100' : 'opacity-0'}`}>
-              Zilkov is a level&nbsp;8 Roblox executor built for people who care about
-              speed, stability and compatibility. Inject in under a second and run
-              any script without compromises.
+              Zilkov is an open-source Roblox executor built for people who care about
+              speed, stability and transparency. Inject in under a second and run scripts
+              with an honest, steadily improving feature set. Use it at your own risk.
             </p>
 
             <div className={`mt-9 flex flex-col items-center gap-3 sm:flex-row lg:justify-start ${mounted ? 'animate-slide-up opacity-0 delay-200' : 'opacity-0'}`}>
@@ -420,8 +420,8 @@ export default function Home() {
             </div>
 
             <div className="absolute -right-2 bottom-10 hidden animate-float rounded-xl border border-border-bright bg-[#0b0b12]/95 px-3 py-2 shadow-lg backdrop-blur sm:block" style={{ animationDelay: '-5s' }}>
-              <p className="mono-label !text-[8px]">UNC score</p>
-              <p className="text-lg font-bold text-accent">100%</p>
+              <p className="mono-label !text-[8px]">UNC coverage</p>
+              <p className="text-lg font-bold text-accent">Partial</p>
             </div>
           </div>
         </div>
@@ -449,7 +449,8 @@ export default function Home() {
               Everything an executor <span className="gradient-text">should be.</span>
             </h2>
             <p className="mt-5 text-lg text-fg-muted">
-              No half-measures, no missing functions, no random crashes mid-script.
+              No half-measures, no silent failures. Open source, transparent about what
+              works today, and improved with every release.
             </p>
           </div>
 
@@ -490,8 +491,8 @@ export default function Home() {
 
               <ul className="mt-9 space-y-5">
                 {[
-                  ['Smart attach', 'Detects Roblox on launch and reconnects automatically after a respawn.'],
-                  ['Script library', 'Curated hub with thousands of scripts, tags and instant loading.'],
+                  ['Smart attach', 'Find a running client and reattach with a single click.'],
+                  ['Script library', 'Searchable hub that pulls scripts from public sources, with tags and quick loading.'],
                   ['Live output', 'Prints and errors stream straight into the built-in console.'],
                 ].map(([title, desc], i) => (
                   <li key={title} className="flex gap-4">
@@ -610,7 +611,7 @@ export default function Home() {
               <p className="mt-1 text-sm text-fg-muted">Single executable · 107 MB</p>
 
               <ul className="mt-6 space-y-3 text-sm">
-                {['No installation', 'Runs from any folder or USB', 'No admin rights required', 'Leaves no traces'].map((item) => (
+                {['No installation', 'Runs from any folder or USB', 'No admin rights required', 'Single self-contained exe'].map((item) => (
                   <li key={item} className="flex items-center gap-3 text-fg-muted">
                     <Icon.check className="h-4 w-4 flex-shrink-0 text-info" />
                     {item}
