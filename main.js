@@ -230,11 +230,28 @@ async function runRealInjection() {
         if (!fsSync.existsSync(ourDll)) return { success: false, error: 'Executor DLL missing' };
         if (!nativeWin) return { success: false, error: 'Native injection module unavailable' };
 
-        // Check for staged Roblox client (our own patched copy)
+        // Auto-staging: if no staged client exists, run the PS1 stager
         const stagedDir = path.join(process.env.LOCALAPPDATA || '', 'Zilkov', 'Roblox', 'version-staged');
         const stagedExe = path.join(stagedDir, 'RobloxPlayerBeta.exe');
         const stagedDll = path.join(stagedDir, 'zilkov.dll');
-        const stagedConfig = path.join(stagedDir, 'zilkov_config.json');
+        const stageScript = path.join(base, 'staging', 'stage_roblox.ps1');
+
+        if (!fsSync.existsSync(stagedExe) || !fsSync.existsSync(stagedDll)) {
+            console.log('[Main] Staged client missing, running auto-stager...');
+            mainWindow?.webContents.send('inject-progress', { message: 'Preparazione client Roblox patchato...', progress: 5 });
+            if (fsSync.existsSync(stageScript)) {
+                const { spawn } = require('child_process');
+                await new Promise((resolve) => {
+                    const ps = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', stageScript], { stdio: 'ignore' });
+                    ps.on('close', (code) => {
+                        console.log('[Main] Stager exited with code', code);
+                        resolve();
+                    });
+                });
+            }
+        }
+
+        // Re-check after stager
         const useStaged = fsSync.existsSync(stagedExe) && fsSync.existsSync(stagedDll);
 
         let target, dir, exe, dllPath;
