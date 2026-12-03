@@ -230,52 +230,72 @@ async function runRealInjection() {
         if (!fsSync.existsSync(ourDll)) return { success: false, error: 'Executor DLL missing' };
         if (!nativeWin) return { success: false, error: 'Native injection module unavailable' };
 
-        let target = getRobloxProcs()[0] || null;
-        let dir = target && target.path ? path.dirname(target.path) : null;
-        if (!dir) {
-            const versions = findVersionDirs();
-            if (!versions.length) return { success: false, error: 'Roblox not installed' };
-            dir = versions[0].dir;
+        // Check for staged Roblox client (our own patched copy)
+        const stagedDir = path.join(process.env.LOCALAPPDATA || '', 'Zilkov', 'Roblox', 'version-staged');
+        const stagedExe = path.join(stagedDir, 'RobloxPlayerBeta.exe');
+        const stagedDll = path.join(stagedDir, 'zilkov.dll');
+        const stagedConfig = path.join(stagedDir, 'zilkov_config.json');
+        const useStaged = fsSync.existsSync(stagedExe) && fsSync.existsSync(stagedDll);
+
+        let target, dir, exe, dllPath;
+
+        if (useStaged) {
+            // Use our own staged patched client
+            dir = stagedDir;
+            exe = stagedExe;
+            dllPath = stagedDll;
+            console.log('[Main] Using staged Roblox client:', dir);
+        } else {
+            // Fall back to official Roblox installation
+            target = getRobloxProcs()[0] || null;
+            dir = target && target.path ? path.dirname(target.path) : null;
+            if (!dir) {
+                const versions = findVersionDirs();
+                if (!versions.length) return { success: false, error: 'Roblox not installed' };
+                dir = versions[0].dir;
+            }
+            const files = ensureGameFiles(dir);
+            exe = files.exe;
+            dllPath = files.zilkov;
+            console.log('[Main] Using official Roblox:', dir);
         }
 
-        const files = ensureGameFiles(dir);
-        const dllMtime = fsSync.statSync(files.zilkov).mtimeMs;
-        const needRelaunch = !target || !target.startMs || dllMtime >= target.startMs;
+        let targetProc = getRobloxProcs()[0] || null;
+        const dllMtime = useStaged ? fsSync.statSync(dllPath).mtimeMs : fsSync.statSync(dllPath).mtimeMs;
+        const needRelaunch = !targetProc || !targetProc.startMs || dllMtime >= (targetProc ? targetProc.startMs : 0);
 
         if (needRelaunch) {
-            if (target) {
-                try { process.kill(target.pid); } catch (e) { /* ignore */ }
+            if (targetProc) {
+                try { process.kill(targetProc.pid); } catch (e) { /* ignore */ }
                 await sleep(2500);
             }
-            mainWindow?.webContents.send('inject-progress', { message: 'Starting Roblox (bypassed client)...', progress: 25 });
-            launchRoblox(files.exe);
-            target = await waitForRoblox(30000);
-            if (!target) return { success: false, error: 'Roblox did not start' };
+            mainWindow?.webContents.send('inject-progress', { message: 'Starting Roblox...', progress: 25 });
+            launchRoblox(exe);
+            targetProc = await waitForRoblox(30000);
+            if (!targetProc) return { success: false, error: 'Roblox did not start' };
             await sleep(10000);
         }
 
         mainWindow?.webContents.send('inject-progress', { message: 'Manual mapping executor into Roblox...', progress: 55 });
         
         // Use manual map injection
-        const result = nativeWin.injectDllManual(target.pid, files.zilkov);
+        const result = nativeWin.injectDllManual(targetProc.pid, dllPath);
         if (!result.ok) return { success: false, error: result.error || ('injection failed') };
 
         console.log('[Main] Manual map successful, base:', result.base);
         
         // The DLL creates shared memory named "Global\\ZilkovShmem_<PID>"
-        // We need to connect to it - the DLL uses GetCurrentProcessId() which is Roblox's PID
         // Wait a bit for DLL to initialize
         await sleep(1000);
         
         // Connect to shared memory
-        shmemClient = new ShmemClient(target.pid, target.pid);
+        shmemClient = new ShmemClient(targetProc.pid, targetProc.pid);
         const connected = await shmemClient.connect();
         if (!connected) {
-            // DLL might use its own PID - try to detect
             console.log('[Main] Failed to connect to shmem, waiting for DLL to signal...');
         }
         
-        return { success: true, note: 'Injected into PID ' + target.pid };
+        return { success: true, note: 'Injected into PID ' + targetProc.pid };
     } catch (e) {
         return { success: false, error: e.message };
     }
