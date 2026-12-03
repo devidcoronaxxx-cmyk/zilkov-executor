@@ -1,157 +1,151 @@
-// Thread Hijacking Implementation
-// Hijacks an existing thread to execute code in target process
+// Thread Hijacking - complete implementation
+// Hijacks an existing Roblox thread to execute DllMain without CreateRemoteThread
 
 #include "thread_hijack.h"
 #include <tlhelp32.h>
 #include <vector>
+#include <cstring>
 
 namespace ThreadHijack {
 
-    // Find a suitable thread - prefer non-main threads, avoid system threads
-    static DWORD FindThreadInProcess(DWORD pid) {
+    // Parameters block passed to shellcode (must be 16-byte aligned)
+    struct HijackParams {
+        uintptr_t hModule;      // DllMain hModule
+        uintptr_t entryPoint;   // DllMain address
+        uintptr_t origRip;      // Original thread RIP
+        uintptr_t origRsp;      // Original thread RSP
+    };
+
+    // x64 shellcode:
+    //   mov rcx, [rip + rel_hModule]     ; 7 bytes
+    //   mov rdx, 1                       ; 7 bytes
+    //   xor r8, r8                       ; 7 bytes
+    //   mov rax, [rip + rel_entryPoint]  ; 7 bytes
+    //   call rax                         ; 2 bytes  -> DllMain(hModule, DLL_PROCESS_ATTACH, 0)
+    //   mov rax, [rip + rel_origRip]     ; 7 bytes
+    //   mov rsp, [rip + rel_origRsp]     ; 7 bytes
+    //   jmp rax                          ; 2 bytes  -> restore and continue original thread
+    // Data follows: hModule, entryPoint, origRip, origRsp (32 bytes)
+    static const BYTE shellcodePrefix[] = {
+        0x48, 0x8B, 0x0D, 0x00, 0x00, 0x00, 0x00, // mov rcx, [rip + 0x00000000]
+        0x48, 0xC7, 0xC2, 0x01, 0x00, 0x00, 0x00, // mov rdx, 1
+        0x49, 0xC7, 0xC0, 0x00, 0x00, 0x00, 0x00, // xor r8, r8
+        0x48, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00, // mov rax, [rip + 0x00000000]
+        0xFF, 0xD0,                                  // call rax
+        0x48, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00, // mov rax, [rip + 0x00000000]
+        0x48, 0x8B, 0x25, 0x00, 0x00, 0x00, 0x00, // mov rsp, [rip + 0x00000000]
+        0xFF, 0xE0                                   // jmp rax
+    };
+
+    static const size_t CODE_SIZE = sizeof(shellcodePrefix); // 56
+    static const size_t DATA_SIZE = 4 * sizeof(uintptr_t);   // 32
+    static const size_t TOTAL_SIZE = CODE_SIZE + DATA_SIZE;  // 88
+
+    static const size_t OFF_HMODULE   = CODE_SIZE + 0;
+    static const size_t OFF_ENTRYPT   = CODE_SIZE + 8;
+    static const size_t OFF_ORIGRIP   = CODE_SIZE + 16;
+    static const size_t OFF_ORIGRSP   = CODE_SIZE + 24;
+
+    // RIP-relative displacement: disp = dataAddr - (instrAddr + instrLen)
+    // instrLen for [rip + disp32] is 7
+    static int32_t CalcRelDisp(size_t instrOffset, size_t dataOffset) {
+        const size_t instrLen = 7;
+        int64_t nextInstr = (int64_t)instrOffset + (int64_t)instrLen;
+        int64_t disp = (int64_t)dataOffset - nextInstr;
+        return (int32_t)disp;
+    }
+
+    DWORD FindThreadInProcess(DWORD pid) {
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if (snap == INVALID_HANDLE_VALUE) return 0;
-        
+
         THREADENTRY32 te = { sizeof(te) };
         std::vector<DWORD> candidates;
-        
+
         if (Thread32First(snap, &te)) {
             do {
-                if (te.th32OwnerProcessID == pid) {
-                    // Skip thread 0 (invalid) and very low IDs
-                    if (te.th32ThreadID > 4) {
-                        candidates.push_back(te.th32ThreadID);
-                    }
+                if (te.th32OwnerProcessID == pid && te.th32ThreadID > 4) {
+                    candidates.push_back(te.th32ThreadID);
                 }
             } while (Thread32Next(snap, &te));
         }
         CloseHandle(snap);
-        
+
         if (candidates.empty()) return 0;
-        
-        // Prefer a thread that's not the main thread (usually lowest ID)
-        // Return the second candidate if available, otherwise first
         return candidates.size() > 1 ? candidates[1] : candidates[0];
     }
 
-    DWORD FindTargetThread(HANDLE hProcess, DWORD pid) {
-        return FindThreadInProcess(pid);
-    }
-
-    // Suspend thread and get context
-    static bool SuspendAndGetContext(HANDLE hProcess, DWORD threadId, CONTEXT* ctx) {
-        HANDLE hThread = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, threadId);
+    bool HijackThread(HANDLE hProcess, DWORD threadId, uintptr_t hModule, uintptr_t entryPoint, CONTEXT* outOriginalCtx) {
+        HANDLE hThread = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION, FALSE, threadId);
         if (!hThread) return false;
-        
-        if (SuspendThread(hThread) == (DWORD)-1) {
-            CloseHandle(hThread);
-            return false;
-        }
-        
-        ctx->ContextFlags = CONTEXT_FULL;
-        bool ok = GetThreadContext(hThread, ctx);
-        
-        // Keep thread suspended - caller will resume after writing shellcode
-        CloseHandle(hThread);
-        return ok;
-    }
 
-    // Write shellcode to execute LoadLibrary or manual mapper entry
-    static uintptr_t WriteShellcode(HANDLE hProcess, uintptr_t dllBase, uintptr_t entryPoint, bool isManualMap) {
-        // Shellcode for manual map DllMain call or LoadLibrary
-        // We'll write a small stub that calls the entry point
-        
-        BYTE shellcode[256] = {0};
-        size_t scSize = 0;
-        
-        if (isManualMap) {
-            // Call DllMain(hModule, DLL_PROCESS_ATTACH, nullptr)
-            // x64: rcx = hModule, rdx = 1, r8 = 0, call entryPoint
-            BYTE sc[] = {
-                0x48, 0xB9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  // mov rcx, hModule
-                0x48, 0xC7, 0xC2, 0x01, 0x00, 0x00, 0x00,                      // mov rdx, 1
-                0x49, 0xC7, 0xC0, 0x00, 0x00, 0x00, 0x00,                      // mov r8, 0
-                0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  // mov rax, entryPoint
-                0xFF, 0xD0,                                                       // call rax
-                0xC3                                                              // ret
-            };
-            *(uintptr_t*)(sc + 2) = dllBase;
-            *(uintptr_t*)(sc + 22) = entryPoint;
-            memcpy(shellcode, sc, sizeof(sc));
-            scSize = sizeof(sc);
-        } else {
-            // LoadLibraryW(path) - path must be in memory
-            // This is more complex - we'd need the path string in memory too
-            // For now, manual map path is preferred
-        }
-        
-        // Allocate executable memory
-        uintptr_t addr = (uintptr_t)VirtualAllocEx(hProcess, nullptr, scSize, 
-                                                    MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-        if (!addr) return 0;
-        
-        SIZE_T written;
-        if (!WriteProcessMemory(hProcess, (LPVOID)addr, shellcode, scSize, &written) || written != scSize) {
-            VirtualFreeEx(hProcess, (LPVOID)addr, 0, MEM_RELEASE);
-            return 0;
-        }
-        
-        return addr;
-    }
-
-    bool HijackThread(HANDLE hProcess, DWORD threadId, uintptr_t shellcodeAddr) {
         CONTEXT ctx = {0};
-        ctx.ContextFlags = CONTEXT_FULL;
-        
-        HANDLE hThread = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, threadId);
-        if (!hThread) return false;
-        
-        // Suspend thread
         if (SuspendThread(hThread) == (DWORD)-1) {
             CloseHandle(hThread);
             return false;
         }
-        
-        // Get current context
+        ctx.ContextFlags = CONTEXT_FULL;
         if (!GetThreadContext(hThread, &ctx)) {
             ResumeThread(hThread);
             CloseHandle(hThread);
             return false;
         }
-        
-        // Save original RIP for potential restore
-        uintptr_t originalRip = ctx.Rip;
-        
-        // Redirect RIP to shellcode
-        ctx.Rip = (DWORD64)shellcodeAddr;
-        ctx.ContextFlags = CONTEXT_CONTROL; // Only modify RIP
-        
-        if (!SetThreadContext(hThread, &ctx)) {
+
+        if (outOriginalCtx) *outOriginalCtx = ctx;
+
+        // Build shellcode + params buffer locally
+        BYTE shellcode[TOTAL_SIZE] = {0};
+        memcpy(shellcode, shellcodePrefix, CODE_SIZE);
+
+        // Patch RIP-relative displacements
+        int32_t disp = CalcRelDisp(3, OFF_HMODULE);
+        memcpy(shellcode + 4, &disp, 4);
+
+        disp = CalcRelDisp(11, OFF_ENTRYPT);
+        memcpy(shellcode + 12, &disp, 4);
+
+        disp = CalcRelDisp(19, OFF_ORIGRIP);
+        memcpy(shellcode + 20, &disp, 4);
+
+        disp = CalcRelDisp(27, OFF_ORIGRSP);
+        memcpy(shellcode + 28, &disp, 4);
+
+        // Fill params data
+        HijackParams* params = (HijackParams*)(shellcode + CODE_SIZE);
+        params->hModule = hModule;
+        params->entryPoint = entryPoint;
+        params->origRip = ctx.Rip;
+        params->origRsp = ctx.Rsp;
+
+        // Allocate RWX memory in target
+        uintptr_t remoteAddr = (uintptr_t)VirtualAllocEx(hProcess, nullptr, TOTAL_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!remoteAddr) {
             ResumeThread(hThread);
             CloseHandle(hThread);
             return false;
         }
-        
-        // Resume thread - it will execute shellcode
-        ResumeThread(hThread);
-        CloseHandle(hThread);
-        
-        return true;
-    }
 
-    bool RestoreThread(HANDLE hProcess, DWORD threadId, CONTEXT* originalContext) {
-        HANDLE hThread = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, threadId);
-        if (!hThread) return false;
-        
-        if (SuspendThread(hThread) == (DWORD)-1) {
+        SIZE_T written;
+        if (!WriteProcessMemory(hProcess, (LPVOID)remoteAddr, shellcode, TOTAL_SIZE, &written) || written != TOTAL_SIZE) {
+            VirtualFreeEx(hProcess, (LPVOID)remoteAddr, 0, MEM_RELEASE);
+            ResumeThread(hThread);
             CloseHandle(hThread);
             return false;
         }
-        
-        bool ok = SetThreadContext(hThread, originalContext);
+
+        // Hijack thread RIP to point at shellcode
+        ctx.Rip = (DWORD64)remoteAddr;
+        ctx.ContextFlags = CONTEXT_CONTROL;
+        if (!SetThreadContext(hThread, &ctx)) {
+            VirtualFreeEx(hProcess, (LPVOID)remoteAddr, 0, MEM_RELEASE);
+            ResumeThread(hThread);
+            CloseHandle(hThread);
+            return false;
+        }
+
         ResumeThread(hThread);
         CloseHandle(hThread);
-        return ok;
+        return true;
     }
 
 } // namespace ThreadHijack

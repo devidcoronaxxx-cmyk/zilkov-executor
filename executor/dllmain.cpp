@@ -16,6 +16,11 @@
 #include <cstdint>
 #include <winnt.h>
 #include <cstring>
+#include <intrin.h>
+#pragma intrinsic(__readgsqword)
+
+// Use existing Windows SDK LIST_ENTRY; no custom structs needed
+// PEB is at GS:[0x60] on x64, accessed via raw offsets
 
 extern "C" {
 #include "lua/lua-5.4.6/src/lua.h"
@@ -72,7 +77,7 @@ namespace Offsets {
 namespace ShmemComm {
     static HANDLE g_hMapFile = nullptr;
     static void* g_pView = nullptr;
-    static const char* SHMEM_NAME = L"Global\\ZilkovShmem_";
+    static const wchar_t* SHMEM_NAME = L"Global\\ZilkovShmem_";
     static const size_t SHMEM_SIZE = 65536;
     static uint32_t g_processId = 0;
 
@@ -573,11 +578,109 @@ static void LogGameInfo() {
     }
 }
 
+// ========== MEMORY HARDENING ==========
+static void HardenMemory() {
+    HMODULE hMod = GetModuleHandleA(nullptr);
+    if (!hMod) return;
+
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)hMod;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+
+    IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)((BYTE*)hMod + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+
+    IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; i++, section++) {
+        DWORD protect = PAGE_READONLY;
+        if (section->Characteristics & IMAGE_SCN_MEM_EXECUTE) protect = PAGE_EXECUTE_READ;
+        if (section->Characteristics & IMAGE_SCN_MEM_WRITE) protect = PAGE_READWRITE;
+        if ((section->Characteristics & IMAGE_SCN_MEM_WRITE) && !(section->Characteristics & IMAGE_SCN_MEM_EXECUTE))
+            protect = PAGE_READWRITE;
+
+        DWORD oldProtect;
+        uintptr_t addr = (uintptr_t)hMod + section->VirtualAddress;
+        VirtualProtect((LPVOID)addr, section->Misc.VirtualSize, protect, &oldProtect);
+    }
+}
+
+// ========== PEB UNLINKING ==========
+// Removes this module from PEB loader lists so it doesn't appear in
+// EnumProcessModules / CreateToolhelp32Snapshot module enumeration.
+static void UnlinkFromPEB() {
+    // PEB at GS:[0x60] on x64
+    uintptr_t peb = __readgsqword(0x60);
+    if (!peb) return;
+
+    // PEB->Ldr at offset 0x18
+    uintptr_t ldr = *(uintptr_t*)(peb + 0x18);
+    if (!ldr) return;
+
+    HMODULE hMod = GetModuleHandleA(nullptr);
+    if (!hMod) return;
+
+    // PEB_LDR_DATA->InLoadOrderModuleList at offset 0x10
+    uintptr_t listHead = ldr + 0x10;
+    uintptr_t entry = *(uintptr_t*)listHead;
+    while (entry != listHead) {
+        uintptr_t pEntry = entry;
+        entry = *(uintptr_t*)entry;
+
+        uintptr_t dllBase = *(uintptr_t*)(pEntry + 0x30);
+        if (dllBase == (uintptr_t)hMod) {
+            uintptr_t blink = *(uintptr_t*)(pEntry + 0x0);
+            uintptr_t flink = *(uintptr_t*)(pEntry + 0x8);
+            if (blink) *(uintptr_t*)(blink + 0x8) = flink;
+            if (flink) *(uintptr_t*)(flink + 0x0) = blink;
+
+            blink = *(uintptr_t*)(pEntry + 0x10);
+            flink = *(uintptr_t*)(pEntry + 0x18);
+            if (blink) *(uintptr_t*)(blink + 0x8) = flink;
+            if (flink) *(uintptr_t*)(flink + 0x10) = blink;
+
+            blink = *(uintptr_t*)(pEntry + 0x20);
+            flink = *(uintptr_t*)(pEntry + 0x28);
+            if (blink) *(uintptr_t*)(blink + 0x8) = flink;
+            if (flink) *(uintptr_t*)(flink + 0x20) = blink;
+
+            *(uintptr_t*)(pEntry + 0x30) = 0;
+            *(uintptr_t*)(pEntry + 0x38) = 0;
+            *(uint16_t*)(pEntry + 0x48) = 0;
+            *(uint16_t*)(pEntry + 0x4a) = 0;
+            *(uintptr_t*)(pEntry + 0x50) = 0;
+            *(uint16_t*)(pEntry + 0x58) = 0;
+            *(uint16_t*)(pEntry + 0x5a) = 0;
+            *(uintptr_t*)(pEntry + 0x60) = 0;
+            break;
+        }
+    }
+}
+
+// ========== VECTORED EXCEPTION HANDLER ==========
+static LONG CALLBACK VectoredHandler(PEXCEPTION_POINTERS ExceptionInfo) {
+    // Swallow access violations and other exceptions silently
+    // Returns EXCEPTION_CONTINUE_EXECUTION to keep running
+    DWORD code = ExceptionInfo->ExceptionRecord->ExceptionCode;
+    if (code == EXCEPTION_ACCESS_VIOLATION ||
+        code == EXCEPTION_ILLEGAL_INSTRUCTION ||
+        code == EXCEPTION_PRIV_INSTRUCTION ||
+        code == EXCEPTION_STACK_OVERFLOW) {
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void InstallVEH() {
+    AddVectoredExceptionHandler(1, VectoredHandler);
+}
+
 // ========== MAIN THREAD ==========
 static DWORD WINAPI MainThread(LPVOID lpParam) {
     Sleep(500);
 
     InitLua();
+    UnlinkFromPEB();
+    HardenMemory();
+    InstallVEH();
     CreateThread(nullptr, 0, ShmemThreadProc, nullptr, 0, nullptr);
     Log("Zilkov Executor loaded successfully (stealth mode)");
 

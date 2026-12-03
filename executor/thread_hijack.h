@@ -1,5 +1,5 @@
 // Thread Hijacking Injection
-// Injects by hijacking an existing thread in the target process
+// Hijacks an existing thread in the target process to execute DllMain
 
 #pragma once
 #include <windows.h>
@@ -8,14 +8,11 @@
 namespace ThreadHijack {
 
     // Find a suitable thread to hijack in target process
-    // Returns thread ID, or 0 if none found
-    DWORD FindTargetThread(HANDLE hProcess, DWORD pid);
+    DWORD FindTargetThread(DWORD pid);
 
-    // Hijack a thread to execute shellcode
-    // Returns true on success
-    bool HijackThread(HANDLE hProcess, DWORD threadId, uintptr_t shellcodeAddr);
-
-    // Restore hijacked thread (attempt)
-    bool RestoreThread(HANDLE hProcess, DWORD threadId, CONTEXT* originalContext);
+    // Hijack a thread to call DllMain(hModule, DLL_PROCESS_ATTACH, 0)
+    // Then restores the original thread context and resumes it.
+    // outOriginalCtx receives the original thread context (RIP/RSP) if non-null.
+    bool HijackThread(HANDLE hProcess, DWORD threadId, uintptr_t hModule, uintptr_t entryPoint, CONTEXT* outOriginalCtx = nullptr);
 
 } // namespace ThreadHijack

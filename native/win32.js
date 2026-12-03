@@ -393,12 +393,501 @@ function injectDllManual(pid, dllPath) {
 
 /**
  * Thread Hijacking Injection
- * Hijacks existing thread instead of creating new one
+ * Hijacks an existing Roblox thread to call DllMain, then restores context.
+ * No CreateRemoteThread — no new thread creation events for EDR/anti-cheat.
  */
 function injectDllThreadHijack(pid, dllPath) {
-  // For now, fall back to manual map with CreateRemoteThread
-  // Full thread hijacking requires more complex shellcode
-  return injectDllManual(pid, dllPath);
+  if (!pid) return { ok: false, error: 'Missing target pid' };
+  if (!dllPath) return { ok: false, error: 'Missing DLL path' };
+
+  const fs = require('fs');
+  if (!fs.existsSync(dllPath)) return { ok: false, error: 'DLL not found' };
+
+  const dllData = fs.readFileSync(dllPath);
+  const process = OpenProcess(PROCESS_ALL_ACCESS, 0, pid);
+  if (!process) {
+    return { ok: false, error: `OpenProcess failed (${GetLastError()})` };
+  }
+
+  try {
+    // Parse PE headers locally
+    const dos = dllData.readUInt16LE(0);
+    if (dos !== 0x5A4D) return { ok: false, error: 'Invalid DOS signature' };
+
+    const peOffset = dllData.readUInt32LE(0x3C);
+    const peSig = dllData.readUInt32LE(peOffset);
+    if (peSig !== 0x4550) return { ok: false, error: 'Invalid PE signature' };
+
+    const machine = dllData.readUInt16LE(peOffset + 4);
+    if (machine !== 0x8664) return { ok: false, error: 'Not x64 DLL' };
+
+    const numSections = dllData.readUInt16LE(peOffset + 6);
+    const optHeaderOffset = peOffset + 24;
+    const magic = dllData.readUInt16LE(optHeaderOffset);
+    if (magic !== 0x20B) return { ok: false, error: 'Not PE32+' };
+
+    const imageBase = dllData.readBigUInt64LE(optHeaderOffset + 24);
+    const sectionAlignment = dllData.readUInt32LE(optHeaderOffset + 56);
+    const fileAlignment = dllData.readUInt32LE(optHeaderOffset + 60);
+    const sizeOfImage = dllData.readUInt32LE(optHeaderOffset + 80);
+    const sizeOfHeaders = dllData.readUInt32LE(optHeaderOffset + 84);
+    const entryPointRVA = dllData.readUInt32LE(optHeaderOffset + 40);
+    const relocDirRVA = dllData.readUInt32LE(optHeaderOffset + 168);
+    const relocDirSize = dllData.readUInt32LE(optHeaderOffset + 172);
+    const importDirRVA = dllData.readUInt32LE(optHeaderOffset + 128);
+    const importDirSize = dllData.readUInt32LE(optHeaderOffset + 132);
+
+    // Allocate memory in target
+    let remoteBase = VirtualAllocEx(process, null, sizeOfImage, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!remoteBase) {
+      return { ok: false, error: `VirtualAllocEx failed (${koffi.errno()})` };
+    }
+
+    const delta = remoteBase - Number(imageBase);
+
+    // Write headers
+    const headerBuf = Buffer.alloc(sizeOfHeaders);
+    dllData.copy(headerBuf, 0, 0, sizeOfHeaders);
+    if (!WriteProcessMemory(process, remoteBase, headerBuf, headerBuf.length, null)) {
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'Write headers failed' };
+    }
+
+    // Write sections
+    let sectionOffset = optHeaderOffset + dllData.readUInt16LE(peOffset + 20);
+    for (let i = 0; i < numSections; i++) {
+      const vAddr = dllData.readUInt32LE(sectionOffset + 12);
+      const rawPtr = dllData.readUInt32LE(sectionOffset + 20);
+      const rawSize = dllData.readUInt32LE(sectionOffset + 16);
+
+      if (rawSize > 0) {
+        const sectionData = Buffer.alloc(rawSize);
+        dllData.copy(sectionData, 0, rawPtr, rawPtr + rawSize);
+        const targetAddr = remoteBase + vAddr;
+        if (!WriteProcessMemory(process, targetAddr, sectionData, sectionData.length, null)) {
+          VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+          return { ok: false, error: `Write section ${i} failed` };
+        }
+      }
+      sectionOffset += 40;
+    }
+
+    // Process relocations
+    if (delta !== 0 && relocDirSize > 0) {
+      let offset = 0;
+      while (offset < relocDirSize) {
+        const blockRVA = dllData.readUInt32LE(relocDirRVA + offset);
+        const blockSize = dllData.readUInt32LE(relocDirRVA + offset + 4);
+        if (!blockRVA || !blockSize) break;
+
+        const entryCount = (blockSize - 8) / 2;
+        const pageBase = remoteBase + blockRVA;
+
+        for (let j = 0; j < entryCount; j++) {
+          const entry = dllData.readUInt16LE(relocDirRVA + offset + 8 + j * 2);
+          const type = entry >> 12;
+          const entryOffset = entry & 0xFFF;
+
+          if (type === 10) {
+            const patchAddr = pageBase + entryOffset;
+            const valueBuf = Buffer.alloc(8);
+            if (!ReadProcessMemory(process, patchAddr, valueBuf, 8, null)) {
+              VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+              return { ok: false, error: 'Reloc read failed' };
+            }
+            const value = valueBuf.readBigUInt64LE(0) + BigInt(delta);
+            valueBuf.writeBigUInt64LE(value, 0);
+            if (!WriteProcessMemory(process, patchAddr, valueBuf, 8, null)) {
+              VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+              return { ok: false, error: 'Reloc write failed' };
+            }
+          }
+        }
+        offset += blockSize;
+      }
+    }
+
+    // Resolve imports
+    if (importDirSize > 0) {
+      let importOffset = importDirRVA;
+      while (true) {
+        const nameRVA = dllData.readUInt32LE(importOffset + 12);
+        if (!nameRVA) break;
+
+        const dllName = dllData.toString('ascii', nameRVA, nameRVA + 256).split('\0')[0];
+        const localHandle = GetModuleHandleW(dllName);
+        if (!localHandle) { importOffset += 20; continue; }
+
+        const thunkRefRVA = dllData.readUInt32LE(importOffset);
+        const thunkAddrRVA = dllData.readUInt32LE(importOffset + 16);
+        const useOrig = thunkRefRVA ? thunkRefRVA : thunkAddrRVA;
+
+        let thunkRef = useOrig;
+        let thunkAddr = thunkAddrRVA;
+
+        while (true) {
+          const thunkData = Buffer.alloc(8);
+          if (!ReadProcessMemory(process, remoteBase + thunkRef, thunkData, 8, null)) break;
+          const addrOfData = thunkData.readBigUInt64LE(0);
+          if (!addrOfData) break;
+
+          if (!(addrOfData & 0x8000000000000000n)) {
+            const importNameRVA = Number(addrOfData) + 2;
+            const funcName = dllData.toString('ascii', importNameRVA, importNameRVA + 256).split('\0')[0];
+            const funcAddr = GetProcAddress(localHandle, funcName);
+            if (!funcAddr) {
+              VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+              return { ok: false, error: `Import ${funcName} not found` };
+            }
+            const funcAddrBuf = Buffer.alloc(8);
+            funcAddrBuf.writeBigUInt64LE(BigInt(funcAddr), 0);
+            if (!WriteProcessMemory(process, remoteBase + thunkAddr, funcAddrBuf, 8, null)) {
+              VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+              return { ok: false, error: 'Import write failed' };
+            }
+          }
+          thunkRef += 8;
+          thunkAddr += 8;
+        }
+        importOffset += 20;
+      }
+    }
+
+    // Find a suitable thread to hijack
+    const threadSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (!threadSnap) {
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'Thread snapshot failed' };
+    }
+
+    let targetThreadId = 0;
+    try {
+      const te = Buffer.alloc(48);
+      te.writeUInt32LE(48, 0);
+      if (Thread32First(threadSnap, te)) {
+        do {
+          const ownerPid = te.readUInt32LE(8); // th32OwnerProcessID
+          const threadId = te.readUInt32LE(0); // th32ThreadID
+          if (ownerPid === pid && threadId > 4) {
+            targetThreadId = threadId;
+            break;
+          }
+        } while (Thread32Next(threadSnap, te));
+      }
+    } finally {
+      CloseHandle(threadSnap);
+    }
+
+    if (!targetThreadId) {
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'No hijackable thread found' };
+    }
+
+    const entryPoint = remoteBase + Number(entryPointRVA);
+
+    // Build thread hijack shellcode:
+    // mov rcx, hModule      ; 10 bytes
+    // mov rdx, 1            ; 7 bytes
+    // xor r8, r8            ; 7 bytes
+    // mov rax, entryPoint   ; 10 bytes
+    // call rax              ; 2 bytes
+    // mov rsp, origRsp      ; 8 bytes (mov rsp, imm64)
+    // jmp origRip           ; 6 bytes (jmp imm64 via rax)
+    // Data: hModule(8), entryPoint(8), origRip(8), origRsp(8)
+
+    const hModule = remoteBase;
+    const SHELLCODE_SIZE = 10 + 7 + 7 + 10 + 2 + 8 + 6 + 32;
+
+    const shellcode = Buffer.alloc(SHELLCODE_SIZE);
+    let off = 0;
+
+    // mov rcx, hModule (48 B9 + 8 bytes)
+    shellcode.writeUInt8(0x48, off++);
+    shellcode.writeUInt8(0xB9, off++);
+    shellcode.writeBigUInt64LE(BigInt(hModule), off);
+    off += 8;
+
+    // mov rdx, 1 (48 C7 C2 + 4 bytes)
+    shellcode.writeUInt8(0x48, off++);
+    shellcode.writeUInt8(0xC7, off++);
+    shellcode.writeUInt8(0xC2, off++);
+    shellcode.writeUInt32LE(1, off);
+    off += 4;
+
+    // xor r8, r8 (49 C7 C0 + 4 bytes)
+    shellcode.writeUInt8(0x49, off++);
+    shellcode.writeUInt8(0xC7, off++);
+    shellcode.writeUInt8(0xC0, off++);
+    shellcode.writeUInt32LE(0, off);
+    off += 4;
+
+    // mov rax, entryPoint (48 B8 + 8 bytes)
+    shellcode.writeUInt8(0x48, off++);
+    shellcode.writeUInt8(0xB8, off++);
+    shellcode.writeBigUInt64LE(BigInt(entryPoint), off);
+    off += 8;
+
+    // call rax (FF D0)
+    shellcode.writeUInt8(0xFF, off++);
+    shellcode.writeUInt8(0xD0, off++);
+
+    // Data area after code: hModule, entryPoint, origRip, origRsp
+    const DATA_OFF = off;
+
+    // Suspend target thread and get context
+    const hThread = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, targetThreadId);
+    if (!hThread) {
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'OpenThread failed' };
+    }
+
+    if (SuspendThread(hThread) === 0xFFFFFFFF) {
+      CloseHandle(hThread);
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'SuspendThread failed' };
+    }
+
+    // Read original context (RIP, RSP)
+    const ctxBuf = Buffer.alloc(0x4D0); // x64 CONTEXT_SIZE
+    ctxBuf.writeUInt32LE(0x10007, 0); // CONTEXT_FULL
+    if (!GetThreadContext(hThread, ctxBuf)) {
+      ResumeThread(hThread);
+      CloseHandle(hThread);
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'GetThreadContext failed' };
+    }
+
+    const origRip = ctxBuf.readBigUInt64LE(0xD0); // RIP offset in CONTEXT
+    const origRsp = ctxBuf.readBigUInt64LE(0xE8); // RSP offset in CONTEXT
+
+    // Write params data into shellcode buffer at DATA_OFF
+    shellcode.writeBigUInt64LE(BigInt(hModule), DATA_OFF);
+    shellcode.writeBigUInt64LE(BigInt(entryPoint), DATA_OFF + 8);
+    shellcode.writeBigUInt64LE(origRip, DATA_OFF + 16);
+    shellcode.writeBigUInt64LE(origRsp, DATA_OFF + 24);
+
+    // mov rsp, [rip + disp]  ; 7 bytes
+    // jmp rax                 ; 2 bytes
+    // Actually we need: mov rsp, imm64 then jmp imm64
+    // Simpler: mov rsp, qword ptr [rip+0]; jmp rax where rax=origRip stored after
+    // Let's rewrite tail: after call rax, we do:
+    // mov rax, origRip (10 bytes: 48 B8 + 8)
+    // mov rsp, origRsp (10 bytes: 48 BC + 8) -- wait, 48 BC is mov rsp, imm64? No.
+    // mov rsp, imm64 is 48 BC + 8 bytes? Actually it's 48 BC is not valid for imm64 to rsp directly.
+    // Use: mov rax, origRsp; mov rsp, rax; mov rax, origRip; jmp rax
+
+    // Let's rebuild the shellcode tail properly:
+    // ... call rax
+    // mov rax, origRsp       ; 48 B8 + 8
+    // mov rsp, rax           ; 48 89 E2
+    // mov rax, origRip       ; 48 B8 + 8
+    // jmp rax                ; FF E0
+
+    // Actually simpler approach: after DllMain returns, just restore and continue
+    // We overwrite the last part of shellcode with restore sequence
+
+    // Rebuild from DATA_OFF position backwards is complex. Instead, let's place
+    // restore code BEFORE data and jump over data.
+
+    // Let's just do a simpler version: shellcode calls DllMain, then
+    // restores context using values stored in memory right after shellcode.
+    // We'll patch the tail of shellcode.
+
+    // Tail: after call rax at offset off-2
+    // mov rax, [rip + disp] for origRsp (7 bytes)
+    // mov rsp, rax (3 bytes: 48 89 E0)
+    // mov rax, [rip + disp] for origRip (7 bytes)
+    // jmp rax (2 bytes: FF E0)
+
+    // We need to rewrite shellcode. Let's just rebuild it cleanly:
+
+    const SHELLCODE_V2_SIZE = 10 + 7 + 7 + 10 + 2 + 7 + 3 + 7 + 2 + 32;
+    const shellcode2 = Buffer.alloc(SHELLCODE_V2_SIZE);
+    let o = 0;
+
+    // mov rcx, hModule
+    shellcode2.writeUInt8(0x48, o++); shellcode2.writeUInt8(0xB9, o++);
+    shellcode2.writeBigUInt64LE(BigInt(hModule), o); o += 8;
+
+    // mov rdx, 1
+    shellcode2.writeUInt8(0x48, o++); shellcode2.writeUInt8(0xC7, o++); shellcode2.writeUInt8(0xC2, o++);
+    shellcode2.writeUInt32LE(1, o); o += 4;
+
+    // xor r8, r8
+    shellcode2.writeUInt8(0x49, o++); shellcode2.writeUInt8(0xC7, o++); shellcode2.writeUInt8(0xC0, o++);
+    shellcode2.writeUInt32LE(0, o); o += 4;
+
+    // mov rax, entryPoint
+    shellcode2.writeUInt8(0x48, o++); shellcode2.writeUInt8(0xB8, o++);
+    shellcode2.writeBigUInt64LE(BigInt(entryPoint), o); o += 8;
+
+    // call rax
+    shellcode2.writeUInt8(0xFF, o++); shellcode2.writeUInt8(0xD0, o++);
+
+    // mov rax, [rip + disp32] -> origRsp
+    const disp1Addr = o;
+    shellcode2.writeUInt8(0x48, o++); shellcode2.writeUInt8(0x8B, o++); shellcode2.writeUInt8(0x05, o++);
+    const disp1 = (SHELLCODE_V2_SIZE - 32) + 16 - (o + 4); // origRsp is at DATA_OFF+16
+    shellcode2.writeInt32LE(disp1, o); o += 4;
+
+    // mov rsp, rax
+    shellcode2.writeUInt8(0x48, o++); shellcode2.writeUInt8(0x89, o++); shellcode2.writeUInt8(0xE0, o++);
+
+    // mov rax, [rip + disp32] -> origRip
+    const disp2Addr = o;
+    shellcode2.writeUInt8(0x48, o++); shellcode2.writeUInt8(0x8B, o++); shellcode2.writeUInt8(0x05, o++);
+    const disp2 = (SHELLCODE_V2_SIZE - 32) + 24 - (o + 4); // origRip is at DATA_OFF+24
+    shellcode2.writeInt32LE(disp2, o); o += 4;
+
+    // jmp rax
+    shellcode2.writeUInt8(0xFF, o++); shellcode2.writeUInt8(0xE0, o++);
+
+    // Data: hModule(8), entryPoint(8), origRip(8), origRsp(8)
+    shellcode2.writeBigUInt64LE(BigInt(hModule), o);
+    shellcode2.writeBigUInt64LE(BigInt(entryPoint), o + 8);
+    shellcode2.writeBigUInt64LE(origRip, o + 16);
+    shellcode2.writeBigUInt64LE(origRsp, o + 24);
+
+    // Allocate RWX memory for shellcode2
+    const scAddr = VirtualAllocEx(process, null, SHELLCODE_V2_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!scAddr) {
+      ResumeThread(hThread);
+      CloseHandle(hThread);
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'Shellcode alloc failed' };
+    }
+
+    if (!WriteProcessMemory(process, scAddr, shellcode2, SHELLCODE_V2_SIZE, null)) {
+      VirtualFreeEx(process, scAddr, 0, MEM_RELEASE);
+      ResumeThread(hThread);
+      CloseHandle(hThread);
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'Shellcode write failed' };
+    }
+
+    // Set thread RIP to shellcode
+    ctxBuf.writeBigUInt64LE(BigInt(scAddr), 0xD0); // RIP
+    ctxBuf.writeUInt32LE(0x10001, 0xC8); // ContextFlags = CONTEXT_CONTROL at offset 0xC8
+    if (!SetThreadContext(hThread, ctxBuf)) {
+      VirtualFreeEx(process, scAddr, 0, MEM_RELEASE);
+      ResumeThread(hThread);
+      CloseHandle(hThread);
+      VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
+      return { ok: false, error: 'SetThreadContext failed' };
+    }
+
+    ResumeThread(hThread);
+    CloseHandle(hThread);
+
+    // Wait a moment for DllMain to execute
+    const start = Date.now();
+    while (Date.now() - start < 5000) {
+      // Check if thread is still running (it should have resumed normal execution)
+      const exitBuf = Buffer.alloc(4);
+      if (GetExitCodeThread(hThread, exitBuf) && exitBuf.readUInt32LE(0) !== 259) {
+        break; // thread exited or still running normally
+      }
+      // small sleep via busy loop is not ideal but ok for injection
+    }
+
+    // Keep remoteBase allocated (DLL is loaded)
+    return { ok: true, base: remoteBase.toString(), threadId: targetThreadId };
+
+  } catch (err) {
+    return { ok: false, error: err.message };
+  } finally {
+    CloseHandle(process);
+  }
+}
+
+/**
+ * APC Injection
+ * Queues LoadLibraryW as an APC on an existing Roblox thread.
+ * No new thread creation — runs when target thread enters alertable state.
+ */
+function injectDllAPC(pid, dllPath) {
+  if (!pid) return { ok: false, error: 'Missing target pid' };
+  if (!dllPath) return { ok: false, error: 'Missing DLL path' };
+
+  const fs = require('fs');
+  if (!fs.existsSync(dllPath)) return { ok: false, error: 'DLL not found' };
+
+  const pathBuf = Buffer.from(dllPath + '\0', 'utf16le');
+
+  const process = OpenProcess(PROCESS_ALL_ACCESS, 0, pid);
+  if (!process) {
+    return { ok: false, error: `OpenProcess failed (${GetLastError()})` };
+  }
+
+  let remotePath = null;
+  let targetThreadId = 0;
+
+  try {
+    // Write DLL path into target process
+    remotePath = VirtualAllocEx(process, null, pathBuf.length, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!remotePath) {
+      return { ok: false, error: `VirtualAllocEx failed (${koffi.errno()})` };
+    }
+
+    const written = Buffer.alloc(8);
+    if (!WriteProcessMemory(process, remotePath, pathBuf, pathBuf.length, written)) {
+      VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+      return { ok: false, error: 'WriteProcessMemory failed' };
+    }
+
+    // Resolve LoadLibraryW in kernel32 (same base in target due to ASLR sync)
+    const kernel32 = GetModuleHandleW('kernel32.dll');
+    const loadLibrary = GetProcAddress(kernel32, 'LoadLibraryW');
+    if (!loadLibrary) {
+      VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+      return { ok: false, error: 'Could not resolve LoadLibraryW' };
+    }
+
+    // Find a target thread (prefer one likely to enter alertable state)
+    const threadSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (!threadSnap) {
+      VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+      return { ok: false, error: 'Thread snapshot failed' };
+    }
+
+    try {
+      const te = Buffer.alloc(48);
+      te.writeUInt32LE(48, 0);
+      if (Thread32First(threadSnap, te)) {
+        do {
+          const ownerPid = te.readUInt32LE(8);
+          const threadId = te.readUInt32LE(0);
+          if (ownerPid === pid && threadId > 4) {
+            targetThreadId = threadId;
+            break;
+          }
+        } while (Thread32Next(threadSnap, te));
+      }
+    } finally {
+      CloseHandle(threadSnap);
+    }
+
+    if (!targetThreadId) {
+      VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+      return { ok: false, error: 'No hijackable thread found' };
+    }
+
+    // Queue APC
+    const QueueUserAPC = k32.func('uint32 __stdcall QueueUserAPC(void *pfnAPC, void *hThread, uintptr_t dwData)');
+    const queued = QueueUserAPC(loadLibrary, OpenThread(THREAD_SET_CONTEXT, FALSE, targetThreadId), remotePath);
+
+    if (!queued) {
+      VirtualFreeEx(process, remotePath, 0, MEM_RELEASE);
+      return { ok: false, error: `QueueUserAPC failed (${koffi.errno()})` };
+    }
+
+    return { ok: true, threadId: targetThreadId };
+
+  } catch (err) {
+    return { ok: false, error: err.message };
+  } finally {
+    CloseHandle(process);
+  }
 }
 
 /**
@@ -471,6 +960,7 @@ module.exports = {
   injectDll: injectDllManual,
   injectDllManual,
   injectDllThreadHijack,
+  injectDllAPC,
   SharedMemoryChannel,
   // Expose raw handles for main.js shmem client
   k32,
