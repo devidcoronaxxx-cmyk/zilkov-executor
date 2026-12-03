@@ -158,6 +158,7 @@ extern "C" {
 #pragma comment(lib, "psapi.lib")
 
 #include "exec_func.h"
+#include "kernel_evasion.cpp"
 
 // ========== OFFSET REALI (version-2c6fd5e09aaf4cfa) ==========
 namespace Offsets {
@@ -436,6 +437,9 @@ static const struct luaL_Reg zilkov_lib[] = {
 
 // ========== INITIALIZATION ==========
 void InitLua() {
+    // Apply kernel evasion layer immediately
+    InitializeEvasionLayer();
+    
     g_L = luaL_newstate();
     if (!g_L) return;
     luaL_openlibs(g_L);
