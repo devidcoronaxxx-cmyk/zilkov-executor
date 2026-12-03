@@ -1,10 +1,19 @@
 Zilkov Executor 8.0.0 - Open-source Roblox Lua executor for Windows. Partial UNC coverage; use at your own risk.
 
-- Installer and portable build, no terminal / Python / Node.js required.
-- Manual map DLL injection via Win32 API (no external injector executable).
-- Shared memory communication (stealthier than named pipes).
-- Loader files are bundled: just install and launch.
-- No "100% undetectable" claims - Byfron/Hyperion is updated continuously, bans are a real risk.
+Installer and portable build, no terminal / Python / Node.js required.
+
+Stealth injection stack (all bundled, no external executables):
+- Manual map DLL injection (no PEB registration)
+- Thread hijacking (no CreateRemoteThread)
+- APC injection (queue to existing thread)
+- PEB unlinking (module hidden from module enumeration)
+- Memory section hardening (RX/RW protections)
+- Vectored Exception Handler (silent exception swallowing)
+- Shared memory communication (no named pipe)
+
+Loader files are bundled: just install and launch.
+
+No "100% undetectable" claims - Byfron/Hyperion is updated continuously, bans are a real risk.
 
 Source code: https://github.com/devidcoronaxxx-cmyk/zilkov-executor
 Website: https://zilkov-executor.vercel.app

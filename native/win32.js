@@ -61,8 +61,163 @@ const MapViewOfFile = k32.func('void * __stdcall MapViewOfFile(void *hFileMappin
 const UnmapViewOfFile = k32.func('int __stdcall UnmapViewOfFile(void *lpBaseAddress)');
 const OpenFileMappingW = k32.func('void * __stdcall OpenFileMappingW(uint32 dwDesiredAccess, int bInheritHandle, str16 lpName)');
 
+// ========== DIRECT NT API (bypass user-mode hooks on kernel32) ==========
+const NtOpenProcess = ntdll.func('long __stdcall NtOpenProcess(void **, uint32, void *, void *)');
+const NtAllocateVirtualMemory = ntdll.func('long __stdcall NtAllocateVirtualMemory(void *, void **, uintptr_t, uintptr_t *, uint32, uint32)');
+const NtWriteVirtualMemory = ntdll.func('long __stdcall NtWriteVirtualMemory(void *, void *, void *, uintptr_t, uintptr_t *)');
+const NtReadVirtualMemory = ntdll.func('long __stdcall NtReadVirtualMemory(void *, void *, void *, uintptr_t, uintptr_t *)');
+const NtProtectVirtualMemory = ntdll.func('long __stdcall NtProtectVirtualMemory(void *, void **, uintptr_t *, uint32, uint32 *)');
+const NtCreateThreadEx = ntdll.func('long __stdcall NtCreateThreadEx(void **, uint32, void *, void *, void *, void *, uint32, uintptr_t, uintptr_t, uintptr_t, void *)');
+const NtSetInformationThread = ntdll.func('long __stdcall NtSetInformationThread(void *, uint32, void *, uint32)');
+const NtQueryInformationProcess = ntdll.func('long __stdcall NtQueryInformationProcess(void *, uint32, void *, uint32, uint32 *)');
+const NtUnmapViewOfSection = ntdll.func('long __stdcall NtUnmapViewOfSection(void *, void *)');
+
+const PROCESS_CREATE_THREAD = 0x0002;
+const PROCESS_VM_OPERATION = 0x0008;
+const PROCESS_VM_WRITE = 0x0020;
+const PROCESS_VM_READ = 0x0010;
+const PROCESS_QUERY_INFORMATION = 0x0400;
+
+const OBJ_KERNEL_HANDLE = 0x00000002;
+
+const MEM_RESERVE_COMMIT = MEM_COMMIT | MEM_RESERVE;
+const PAGE_EXECUTE_READWRITE_NT = 0x40;
+
+const THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER = 0x00000004;
+const THREAD_ALL_ACCESS = 0x001F03FF;
+
+const CLIENT_ID_SIZE = 16; // two pointers: UniqueProcess, UniqueThread
+
+const OBJECT_ATTRIBUTES_SIZE = 48; // Length, RootDirectory, ObjectName, Attributes, SecurityDescriptor, SecurityQualityOfService
+
+const THREADINFOCLASS_ThreadHideFromDebugger = 0x11;
+const PROCESSINFOCLASS_ProcessDebugFlags = 0x1F;
+
 const PROCESS_ENTRY_SIZE = 568;
 const THREAD_ENTRY_SIZE = 48;
+
+// ========== DIRECT NT API HELPERS (bypass user-mode hooks) ==========
+
+/**
+ * Open a process via NtOpenProcess (bypasses OpenProcess user-mode hooks)
+ */
+function ntOpenProcess(pid, desiredAccess = PROCESS_ALL_ACCESS) {
+  const ObjectAttributes = Buffer.alloc(OBJECT_ATTRIBUTES_SIZE);
+  ObjectAttributes.writeUInt32LE(OBJECT_ATTRIBUTES_SIZE, 0);
+
+  const ClientId = Buffer.alloc(CLIENT_ID_SIZE);
+  ClientId.writeUInt32LE(pid, 0);
+  ClientId.writeUInt32LE(0, 4);
+
+  const phProcess = Buffer.alloc(8);
+
+  const status = NtOpenProcess(
+    phProcess,
+    PROCESS_CREATE_THREAD | PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ | PROCESS_QUERY_INFORMATION,
+    ObjectAttributes,
+    ClientId
+  );
+
+  if (status !== 0) return null;
+  return Number(phProcess.readBigUInt64LE(0));
+}
+
+/**
+ * Allocate memory in target via NtAllocateVirtualMemory
+ */
+function ntAllocateVirtualMemory(hProcess, size) {
+  const addr = Buffer.alloc(8);
+  const regionSize = Buffer.alloc(8);
+  regionSize.writeBigUInt64LE(BigInt(size), 0);
+
+  const status = NtAllocateVirtualMemory(
+    hProcess,
+    addr,
+    0,
+    regionSize,
+    MEM_RESERVE_COMMIT,
+    PAGE_EXECUTE_READWRITE_NT
+  );
+
+  if (status !== 0) return 0;
+  return Number(addr.readBigUInt64LE(0));
+}
+
+/**
+ * Write memory via NtWriteVirtualMemory
+ */
+function ntWriteVirtualMemory(hProcess, addr, buffer) {
+  const written = Buffer.alloc(8);
+  const status = NtWriteVirtualMemory(hProcess, addr, buffer, buffer.length, written);
+  return status === 0;
+}
+
+/**
+ * Read memory via NtReadVirtualMemory
+ */
+function ntReadVirtualMemory(hProcess, addr, size) {
+  const buf = Buffer.alloc(size);
+  const read = Buffer.alloc(8);
+  const status = NtReadVirtualMemory(hProcess, addr, buf, size, read);
+  if (status !== 0) return null;
+  return buf;
+}
+
+/**
+ * Protect memory via NtProtectVirtualMemory
+ */
+function ntProtectVirtualMemory(hProcess, addr, size, newProtect) {
+  const oldProtect = Buffer.alloc(4);
+  const regionSize = Buffer.alloc(8);
+  regionSize.writeBigUInt64LE(BigInt(size), 0);
+  const baseAddr = Buffer.alloc(8);
+  baseAddr.writeBigUInt64LE(BigInt(addr), 0);
+
+  const status = NtProtectVirtualMemory(hProcess, baseAddr, regionSize, newProtect, oldProtect);
+  return status === 0;
+}
+
+/**
+ * Create thread via NtCreateThreadEx with hide-from-debugger flag
+ */
+function ntCreateThreadEx(hProcess, startAddress, parameter) {
+  const phThread = Buffer.alloc(8);
+  const ObjectAttributes = Buffer.alloc(OBJECT_ATTRIBUTES_SIZE);
+  ObjectAttributes.writeUInt32LE(OBJECT_ATTRIBUTES_SIZE, 0);
+
+  const status = NtCreateThreadEx(
+    phThread,
+    THREAD_ALL_ACCESS,
+    ObjectAttributes,
+    hProcess,
+    startAddress,
+    parameter,
+    THREAD_CREATE_FLAGS_HIDE_FROM_DEBUGGER,
+    0,
+    0,
+    0,
+    null
+  );
+
+  if (status !== 0) return 0;
+  return Number(phThread.readBigUInt64LE(0));
+}
+
+/**
+ * Hide a thread from debugger via NtSetInformationThread
+ */
+function ntHideThreadFromDebugger(hThread) {
+  NtSetInformationThread(hThread, THREADINFOCLASS_ThreadHideFromDebugger, null, 0);
+}
+
+/**
+ * Set process debug flags to disable debugging
+ */
+function ntSetProcessDebugFlags(hProcess) {
+  const flags = Buffer.alloc(4);
+  flags.writeUInt32LE(1, 0);
+  NtSetInformationProcess(hProcess, PROCESSINFOCLASS_ProcessDebugFlags, flags, 4);
+}
 
 /**
  * Shared Memory Communication Channel
@@ -165,10 +320,12 @@ function injectDllManual(pid, dllPath) {
   if (!fs.existsSync(dllPath)) return { ok: false, error: 'DLL not found' };
 
   const dllData = fs.readFileSync(dllPath);
-  const process = OpenProcess(PROCESS_ALL_ACCESS, 0, pid);
+  const process = ntOpenProcess(pid);
   if (!process) {
-    return { ok: false, error: `OpenProcess failed (${GetLastError()})` };
+    return { ok: false, error: 'NtOpenProcess failed' };
   }
+
+  ntSetProcessDebugFlags(process);
 
   try {
     // Parse PE headers locally
@@ -199,7 +356,7 @@ function injectDllManual(pid, dllPath) {
     const importDirSize = dllData.readUInt32LE(optHeaderOffset + 132);
 
     // Allocate memory in target
-    let remoteBase = VirtualAllocEx(process, null, sizeOfImage, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    let remoteBase = ntAllocateVirtualMemory(process, sizeOfImage);
     if (!remoteBase) {
       return { ok: false, error: `VirtualAllocEx failed (${koffi.errno()})` };
     }
@@ -209,7 +366,7 @@ function injectDllManual(pid, dllPath) {
     // Write headers
     const headerBuf = Buffer.alloc(sizeOfHeaders);
     dllData.copy(headerBuf, 0, 0, sizeOfHeaders);
-    if (!WriteProcessMemory(process, remoteBase, headerBuf, headerBuf.length, null)) {
+    if (!ntWriteVirtualMemory(process, remoteBase, headerBuf)) {
       VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
       return { ok: false, error: 'Write headers failed' };
     }
@@ -227,7 +384,7 @@ function injectDllManual(pid, dllPath) {
         const sectionData = Buffer.alloc(rawSize);
         dllData.copy(sectionData, 0, rawPtr, rawPtr + rawSize);
         const targetAddr = remoteBase + vAddr;
-        if (!WriteProcessMemory(process, targetAddr, sectionData, sectionData.length, null)) {
+        if (!ntWriteVirtualMemory(process, targetAddr, sectionData)) {
           VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
           return { ok: false, error: `Write section ${i} failed` };
         }
@@ -254,14 +411,14 @@ function injectDllManual(pid, dllPath) {
           
           if (type === 10) { // IMAGE_REL_BASED_DIR64
             const patchAddr = pageBase + entryOffset;
-            const valueBuf = Buffer.alloc(8);
-            if (!ReadProcessMemory(process, patchAddr, valueBuf, 8, null)) {
+            const valueBuf = ntReadVirtualMemory(process, patchAddr, 8);
+            if (!valueBuf) {
               VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
               return { ok: false, error: 'Reloc read failed' };
             }
             const value = valueBuf.readBigUInt64LE(0) + BigInt(delta);
             valueBuf.writeBigUInt64LE(value, 0);
-            if (!WriteProcessMemory(process, patchAddr, valueBuf, 8, null)) {
+            if (!ntWriteVirtualMemory(process, patchAddr, valueBuf)) {
               VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
               return { ok: false, error: 'Reloc write failed' };
             }
@@ -293,8 +450,8 @@ function injectDllManual(pid, dllPath) {
         let thunkAddr = thunkAddrRVA;
         
         while (true) {
-          const thunkData = Buffer.alloc(8);
-          if (!ReadProcessMemory(process, remoteBase + thunkRef, thunkData, 8, null)) break;
+          const thunkData = ntReadVirtualMemory(process, remoteBase + thunkRef, 8);
+          if (!thunkData) break;
           const addrOfData = thunkData.readBigUInt64LE(0);
           if (!addrOfData) break;
           
@@ -308,7 +465,7 @@ function injectDllManual(pid, dllPath) {
             }
             const funcAddrBuf = Buffer.alloc(8);
             funcAddrBuf.writeBigUInt64LE(BigInt(funcAddr), 0);
-            if (!WriteProcessMemory(process, remoteBase + thunkAddr, funcAddrBuf, 8, null)) {
+            if (!ntWriteVirtualMemory(process, remoteBase + thunkAddr, funcAddrBuf)) {
               VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
               return { ok: false, error: 'Import write failed' };
             }
@@ -343,20 +500,20 @@ function injectDllManual(pid, dllPath) {
     // ret
     shellcode.writeUInt8(0xC3, scOff++);
 
-    const scAddr = VirtualAllocEx(process, null, scOff, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    const scAddr = ntAllocateVirtualMemory(process, scOff);
     if (!scAddr) {
       VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
       return { ok: false, error: 'Shellcode alloc failed' };
     }
     
-    if (!WriteProcessMemory(process, scAddr, shellcode, scOff, null)) {
+    if (!ntWriteVirtualMemory(process, scAddr, shellcode)) {
       VirtualFreeEx(process, scAddr, 0, MEM_RELEASE);
       VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
       return { ok: false, error: 'Shellcode write failed' };
     }
 
     // Create remote thread to run shellcode
-    const thread = CreateRemoteThread(process, null, 0, scAddr, null, 0, null);
+    const thread = ntCreateThreadEx(process, scAddr, null);
     if (!thread) {
       VirtualFreeEx(process, scAddr, 0, MEM_RELEASE);
       VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
@@ -404,10 +561,12 @@ function injectDllThreadHijack(pid, dllPath) {
   if (!fs.existsSync(dllPath)) return { ok: false, error: 'DLL not found' };
 
   const dllData = fs.readFileSync(dllPath);
-  const process = OpenProcess(PROCESS_ALL_ACCESS, 0, pid);
+  const process = ntOpenProcess(pid);
   if (!process) {
-    return { ok: false, error: `OpenProcess failed (${GetLastError()})` };
+    return { ok: false, error: 'NtOpenProcess failed' };
   }
+
+  ntSetProcessDebugFlags(process);
 
   try {
     // Parse PE headers locally
@@ -438,7 +597,7 @@ function injectDllThreadHijack(pid, dllPath) {
     const importDirSize = dllData.readUInt32LE(optHeaderOffset + 132);
 
     // Allocate memory in target
-    let remoteBase = VirtualAllocEx(process, null, sizeOfImage, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    let remoteBase = ntAllocateVirtualMemory(process, sizeOfImage);
     if (!remoteBase) {
       return { ok: false, error: `VirtualAllocEx failed (${koffi.errno()})` };
     }
@@ -448,7 +607,7 @@ function injectDllThreadHijack(pid, dllPath) {
     // Write headers
     const headerBuf = Buffer.alloc(sizeOfHeaders);
     dllData.copy(headerBuf, 0, 0, sizeOfHeaders);
-    if (!WriteProcessMemory(process, remoteBase, headerBuf, headerBuf.length, null)) {
+    if (!ntWriteVirtualMemory(process, remoteBase, headerBuf)) {
       VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
       return { ok: false, error: 'Write headers failed' };
     }
@@ -464,7 +623,7 @@ function injectDllThreadHijack(pid, dllPath) {
         const sectionData = Buffer.alloc(rawSize);
         dllData.copy(sectionData, 0, rawPtr, rawPtr + rawSize);
         const targetAddr = remoteBase + vAddr;
-        if (!WriteProcessMemory(process, targetAddr, sectionData, sectionData.length, null)) {
+        if (!ntWriteVirtualMemory(process, targetAddr, sectionData)) {
           VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
           return { ok: false, error: `Write section ${i} failed` };
         }
@@ -490,14 +649,14 @@ function injectDllThreadHijack(pid, dllPath) {
 
           if (type === 10) {
             const patchAddr = pageBase + entryOffset;
-            const valueBuf = Buffer.alloc(8);
-            if (!ReadProcessMemory(process, patchAddr, valueBuf, 8, null)) {
+            const valueBuf = ntReadVirtualMemory(process, patchAddr, 8);
+            if (!valueBuf) {
               VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
               return { ok: false, error: 'Reloc read failed' };
             }
             const value = valueBuf.readBigUInt64LE(0) + BigInt(delta);
             valueBuf.writeBigUInt64LE(value, 0);
-            if (!WriteProcessMemory(process, patchAddr, valueBuf, 8, null)) {
+            if (!ntWriteVirtualMemory(process, patchAddr, valueBuf)) {
               VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
               return { ok: false, error: 'Reloc write failed' };
             }
@@ -526,8 +685,8 @@ function injectDllThreadHijack(pid, dllPath) {
         let thunkAddr = thunkAddrRVA;
 
         while (true) {
-          const thunkData = Buffer.alloc(8);
-          if (!ReadProcessMemory(process, remoteBase + thunkRef, thunkData, 8, null)) break;
+          const thunkData = ntReadVirtualMemory(process, remoteBase + thunkRef, 8);
+          if (!thunkData) break;
           const addrOfData = thunkData.readBigUInt64LE(0);
           if (!addrOfData) break;
 
@@ -541,7 +700,7 @@ function injectDllThreadHijack(pid, dllPath) {
             }
             const funcAddrBuf = Buffer.alloc(8);
             funcAddrBuf.writeBigUInt64LE(BigInt(funcAddr), 0);
-            if (!WriteProcessMemory(process, remoteBase + thunkAddr, funcAddrBuf, 8, null)) {
+            if (!ntWriteVirtualMemory(process, remoteBase + thunkAddr, funcAddrBuf)) {
               VirtualFreeEx(process, remoteBase, 0, MEM_RELEASE);
               return { ok: false, error: 'Import write failed' };
             }

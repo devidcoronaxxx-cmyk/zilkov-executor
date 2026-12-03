@@ -22,6 +22,132 @@
 // Use existing Windows SDK LIST_ENTRY; no custom structs needed
 // PEB is at GS:[0x60] on x64, accessed via raw offsets
 
+// ========== STRING OBFUSCATION ==========
+// XOR-encrypted strings to avoid static signature scanning
+#define XOR_KEY 0xA5
+static inline std::string xor_str(const char* data, size_t len) {
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; i++) out.push_back(data[i] ^ XOR_KEY);
+    return out;
+}
+#define OBF(s) xor_str(s, sizeof(s) - 1)
+
+// ========== NT API (direct ntdll calls, bypass user-mode hooks) ==========
+typedef LONG (WINAPI* NtSetInformationThread_t)(HANDLE, ULONG, PVOID, ULONG);
+typedef LONG (WINAPI* NtSetInformationProcess_t)(HANDLE, ULONG, PVOID, ULONG);
+typedef LONG (WINAPI* NtQueryInformationProcess_t)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+typedef LONG (WINAPI* NtProtectVirtualMemory_t)(HANDLE, PVOID*, PSIZE_T, ULONG, PULONG);
+typedef LONG (WINAPI* NtFreeVirtualMemory_t)(HANDLE, PVOID*, PSIZE_T, ULONG);
+typedef LONG (WINAPI* NtClose_t)(HANDLE);
+
+static NtSetInformationThread_t g_NtSetInformationThread = nullptr;
+static NtSetInformationProcess_t g_NtSetInformationProcess = nullptr;
+static NtQueryInformationProcess_t g_NtQueryInformationProcess = nullptr;
+static NtProtectVirtualMemory_t g_NtProtectVirtualMemory = nullptr;
+static NtFreeVirtualMemory_t g_NtFreeVirtualMemory = nullptr;
+static NtClose_t g_NtClose = nullptr;
+
+static void InitNtApi() {
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    if (!ntdll) return;
+    g_NtSetInformationThread = (NtSetInformationThread_t)GetProcAddress(ntdll, "NtSetInformationThread");
+    g_NtSetInformationProcess = (NtSetInformationProcess_t)GetProcAddress(ntdll, "NtSetInformationProcess");
+    g_NtQueryInformationProcess = (NtQueryInformationProcess_t)GetProcAddress(ntdll, "NtQueryInformationProcess");
+    g_NtProtectVirtualMemory = (NtProtectVirtualMemory_t)GetProcAddress(ntdll, "NtProtectVirtualMemory");
+    g_NtFreeVirtualMemory = (NtFreeVirtualMemory_t)GetProcAddress(ntdll, "NtFreeVirtualMemory");
+    g_NtClose = (NtClose_t)GetProcAddress(ntdll, "NtClose");
+}
+
+// ========== ANTI-DEBUG ==========
+static bool IsDebugged() {
+    // Check PEB.BeingDebugged
+    uintptr_t peb = __readgsqword(0x60);
+    if (peb && *(BYTE*)(peb + 0x2)) return true;
+
+    // CheckRemoteDebuggerPresent via NtQueryInformationProcess
+    if (g_NtQueryInformationProcess) {
+        HANDLE hProc = GetCurrentProcess();
+        PVOID debugPort = nullptr;
+        LONG status = g_NtQueryInformationProcess(hProc, 7, &debugPort, 8, nullptr);
+        if (status == 0 && debugPort != nullptr) return true;
+    }
+
+    // ProcessDebugObjectHandle (0x1E) - debug object present if being debugged
+    if (g_NtQueryInformationProcess) {
+        HANDLE hProc = GetCurrentProcess();
+        HANDLE debugObj = nullptr;
+        LONG status = g_NtQueryInformationProcess(hProc, 0x1E, &debugObj, 8, nullptr);
+        if (status == 0 && debugObj != nullptr) return true;
+    }
+
+    // IsDebuggerPresent
+    if (IsDebuggerPresent()) return true;
+
+    // CheckRemoteDebuggerPresent
+    BOOL remoteDebug = FALSE;
+    if (CheckRemoteDebuggerPresent(GetCurrentProcess(), &remoteDebug) && remoteDebug) return true;
+
+    // Hardware breakpoint detection via GetThreadContext
+    CONTEXT ctx = {0};
+    ctx.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    if (GetThreadContext(GetCurrentThread(), &ctx)) {
+        if (ctx.Dr0 != 0 || ctx.Dr1 != 0 || ctx.Dr2 != 0 || ctx.Dr3 != 0) return true;
+    }
+
+    return false;
+}
+
+// ========== ETW PATCHING ==========
+// Patch EtwEventWrite in ntdll to return immediately (silent ETW)
+static void PatchETW() {
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    if (!ntdll) return;
+
+    // Find EtwEventWrite export
+    void* pEtw = GetProcAddress(ntdll, "EtwEventWrite");
+    if (!pEtw) return;
+
+    DWORD oldProtect = 0;
+    BYTE patch[] = { 0x48, 0x33, 0xC0, 0xC3 }; // xor rax,rax ; ret  (STATUS_SUCCESS)
+    SIZE_T written = 0;
+    WriteProcessMemory(GetCurrentProcess(), pEtw, patch, sizeof(patch), &written);
+}
+
+// ========== STEALTH INIT ==========
+static void StealthInit() {
+    InitNtApi();
+
+    // 1. If debugger detected, do not install (fail silently)
+    if (IsDebugged()) {
+        TerminateProcess(GetCurrentProcess(), 0);
+        return;
+    }
+
+    // 2. Hide current thread from debugger
+    if (g_NtSetInformationThread) {
+        HANDLE hThread = GetCurrentThread();
+        g_NtSetInformationThread(hThread, 0x11, nullptr, 0);
+        // ThreadBreakOnTermination (0x20) - prevent debugger from killing thread
+        g_NtSetInformationThread(hThread, 0x20, nullptr, 0);
+    }
+
+    // 3. Set process debug flags to disable debugging
+    if (g_NtSetInformationProcess) {
+        ULONG debugFlags = 0x1;
+        g_NtSetInformationProcess(GetCurrentProcess(), 0x1F, &debugFlags, sizeof(debugFlags));
+    }
+
+    // 4. Clear PEB.BeingDebugged flag
+    uintptr_t peb = __readgsqword(0x60);
+    if (peb) {
+        *(BYTE*)(peb + 0x2) = 0;
+    }
+
+    // 5. Patch ETW to silence telemetry
+    PatchETW();
+}
+
 extern "C" {
 #include "lua/lua-5.4.6/src/lua.h"
 #include "lua/lua-5.4.6/src/lualib.h"
@@ -499,6 +625,12 @@ static int SafeRun(const char* src) {
 
 // ========== SHARED MEMORY COMMUNICATION THREAD ==========
 static void ShmemThread() {
+    // Hide this thread from debugger
+    if (g_NtSetInformationThread) {
+        g_NtSetInformationThread(GetCurrentThread(), 0x11, nullptr, 0);
+        g_NtSetInformationThread(GetCurrentThread(), 0x20, nullptr, 0);
+    }
+
     if (!ShmemComm::Initialize()) {
         Log("ShmemComm: Failed to initialize shared memory");
         return;
@@ -677,6 +809,12 @@ static void InstallVEH() {
 static DWORD WINAPI MainThread(LPVOID lpParam) {
     Sleep(500);
 
+    // Hide this thread from debugger
+    if (g_NtSetInformationThread) {
+        g_NtSetInformationThread(GetCurrentThread(), 0x11, nullptr, 0);
+        g_NtSetInformationThread(GetCurrentThread(), 0x20, nullptr, 0);
+    }
+
     InitLua();
     UnlinkFromPEB();
     HardenMemory();
@@ -695,6 +833,7 @@ static DWORD WINAPI MainThread(LPVOID lpParam) {
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserved) {
     if (ul_reason_for_call == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
+        StealthInit();
         CreateThread(nullptr, 0, MainThread, hModule, 0, nullptr);
     }
     return TRUE;
