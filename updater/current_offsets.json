@@ -1,0 +1,32 @@
+{
+  "version": "version-a6be0dc9d0dd480e",
+  "timestamp": "2026-12-03T19:30:00.000Z",
+  "roblox_version": "0.638.0.6380420",
+  "offsets": {
+    "DataModel": "0x1F8",
+    "Players": "0x70",
+    "LocalPlayer": "0x118",
+    "ScriptContext": "0x440",
+    "GameLoaded": "0x5B8",
+    "PlaceId": "0x1A0",
+    "JobId": "0x108",
+    "NameContainer": "0x68",
+    "Parent": "0x60",
+    "ClassDescriptor": "0x18",
+    "ChildrenStart": "0x70",
+    "ChildStride": "0x10",
+    "ScriptContextToLuaState": "0x208",
+    "Luau_Execute": "0x258EAC0",
+    "lua_resume": "0x25577C0",
+    "luaL_loadstring": "0x255B230",
+    "lua_pcall": "0x254D740",
+    "luaD_rawrunprotected": "0x1964AB5",
+    "ScriptContextOffset": "0x438",
+    "TaskScheduler": "0x8DA5D98",
+    "JobStart": "0xC8",
+    "GetTlsPointer": "0xC700",
+    "IdentityPtr": "0x84AED78",
+    "GetFFlag": "0x498A7C0",
+    "SetFFlag": "0x4989CC0"
+  }
+}

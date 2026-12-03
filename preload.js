@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('zilkov', {
 
     // Injection
     injectDLL: (options) => ipcRenderer.send('inject-dll', options),
+    openModdedClient: () => ipcRenderer.invoke('open-modded-client'),
 
     // Script execution
     executeScript: (script) => ipcRenderer.send('execute-script', script),

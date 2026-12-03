@@ -62,6 +62,64 @@ function findVersionDirs() {
         .sort((a, b) => b.mtime - a.mtime);
 }
 
+// Auto-update checker
+async function checkForRobloxUpdates() {
+    try {
+        mainWindow?.webContents.send('inject-progress', { message: 'Controllo aggiornamenti Roblox...', progress: 2 });
+        
+        const https = require('https');
+        
+        // 1. Get latest version from whatexpsare.online
+        const versionInfo = await new Promise((resolve, reject) => {
+            const req = require('https').get('https://whatexpsare.online/api/version', { timeout: 10000 }, (res) => {
+                let data = '';
+                res.on('data', chunk => data += chunk);
+                res.on('end', () => {
+                    try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
+                });
+            });
+            req.on('error', reject);
+            req.on('timeout', () => reject(new Error('Timeout')));
+        });
+        
+        if (!versionInfo || !versionInfo.version) {
+            console.log('[Updater] Could not fetch version info');
+            return;
+        }
+        
+        console.log('[Updater] Latest Roblox version:', versionInfo.version);
+        mainWindow?.webContents.send('inject-progress', { message: `Nuova versione Roblox: ${versionInfo.version}`, progress: 5 });
+        
+        // 2. Fetch offsets for this version from credosdev.lol
+        const offsets = await new Promise((resolve, reject) => {
+            const req = require('https').get(`https://offsets.credosdev.lol/api/offsets/${versionInfo.version}`, { timeout: 10000 }, (res) => {
+                let data = '';
+                res.on('data', chunk => data += chunk);
+                res.on('end', () => {
+                    try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
+                });
+            });
+            req.on('error', reject);
+            req.on('timeout', () => reject(new Error('Timeout')));
+        });
+        
+        if (offsets) {
+            console.log('[Updater] Fetched offsets for', versionInfo.version, '-', Object.keys(offsets).length, 'entries');
+            // Save offsets locally
+            const zilkovDir = path.join(process.env.LOCALAPPDATA || '', 'Zilkov');
+            fsSync.writeFileSync(path.join(zilkovDir, 'current_offsets.json'), JSON.stringify(offsets, null, 2));
+            console.log('[Updater] Offsets saved to current_offsets.json');
+        }
+        
+        // Save version info
+        const zilkovDir = path.join(process.env.LOCALAPPDATA || '', 'Zilkov');
+        fsSync.writeFileSync(path.join(zilkovDir, 'current_version.json'), JSON.stringify(versionInfo, null, 2));
+        
+    } catch (e) {
+        console.log('[Updater] Auto-update check failed:', e.message);
+    }
+}
+
 function bypassSourceCandidates() {
     const base = app.isPackaged ? process.resourcesPath : __dirname;
     return [path.join(base, 'injector', 'bypass', 'RobloxPlayerBeta.dll')].filter((c) => fsSync.existsSync(c));
@@ -239,6 +297,10 @@ async function runRealInjection() {
         // ALWAYS re-stage to ensure our modified version is installed
         console.log('[Main] Installing our modified Roblox version...');
         mainWindow?.webContents.send('inject-progress', { message: 'Installazione nostra versione Roblox modificata...', progress: 5 });
+        
+        // Check for Roblox version updates and fetch new offsets
+        await checkForRobloxUpdates();
+        
         if (fsSync.existsSync(stageScript)) {
             const { spawn } = require('child_process');
             await new Promise((resolve) => {
@@ -265,7 +327,7 @@ async function runRealInjection() {
         console.log('[Main] Using OUR modified Roblox client:', dir);
 
         let targetProc = getRobloxProcs()[0] || null;
-        const dllMtime = useStaged ? fsSync.statSync(dllPath).mtimeMs : fsSync.statSync(dllPath).mtimeMs;
+        const dllMtime = fsSync.statSync(stagedDll).mtimeMs;
         const needRelaunch = !targetProc || !targetProc.startMs || dllMtime >= (targetProc ? targetProc.startMs : 0);
 
         if (needRelaunch) {
@@ -508,6 +570,17 @@ ipcMain.on('get-info', () => {
 });
 
 ipcMain.handle('get-version', () => '8.0.0');
+
+ipcMain.handle('open-modded-client', async () => {
+    const stagedDir = path.join(process.env.LOCALAPPDATA || '', 'Zilkov', 'Roblox', 'version-staged');
+    const stagedExe = path.join(stagedDir, 'RobloxPlayerBeta.exe');
+    if (fsSync.existsSync(stagedExe)) {
+        const { spawn } = require('child_process');
+        spawn(stagedExe, [], { detached: true, stdio: 'ignore', cwd: path.dirname(stagedExe) }).unref();
+        return { success: true };
+    }
+    return { success: false, error: 'Modified client not installed. Press Attach first.' };
+});
 
 ipcMain.on('open-file-external', (event, filePath) => {
     fs.readFile(filePath, 'utf8').then(content => {

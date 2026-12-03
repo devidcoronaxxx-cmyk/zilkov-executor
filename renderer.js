@@ -30,7 +30,7 @@ function cacheElements() {
         // Side Panel
         'sidePanel', 'panelToggle', 'panelSearch', 'scriptList',
         // Footer / tab actions
-        'attachBtn', 'autoInjectToggle',
+        'attachBtn', 'openModdedBtn', 'autoInjectToggle',
         'runBtn', 'clearBtn', 'openBtn', 'saveBtn',
         // Status bar
         'statusTab', 'statusPos', 'statusConn', 'statusDot',
@@ -359,6 +359,12 @@ function attachInject() {
 
     if (window.zilkov && window.zilkov.injectDLL) {
         window.zilkov.injectDLL({});
+    }
+}
+
+function openModdedClient() {
+    if (window.zilkov && window.zilkov.openModdedClient) {
+        window.zilkov.openModdedClient();
     }
 }
 
@@ -707,6 +713,7 @@ function setupShortcuts() {
         else if (e.code === 'F7') { e.preventDefault(); clearEditor(); }
         else if (e.code === 'KeyO' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); loadFile(); }
         else if (e.code === 'KeyS' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveFile(); }
+        else if (e.code === 'KeyR' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openModdedClient(); }
     });
 }
 
@@ -762,6 +769,7 @@ async function init() {
 
     // Attach
     if (els.attachBtn) els.attachBtn.onclick = attachInject;
+    if (els.openModdedBtn) els.openModdedBtn.onclick = openModdedClient;
 
     // Side panel
     if (els.panelToggle) els.panelToggle.onclick = toggleSidePanel;
