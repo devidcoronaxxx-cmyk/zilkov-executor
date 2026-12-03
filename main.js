@@ -236,46 +236,33 @@ async function runRealInjection() {
         const stagedDll = path.join(stagedDir, 'zilkov.dll');
         const stageScript = path.join(base, 'staging', 'stage_roblox.ps1');
 
-        if (!fsSync.existsSync(stagedExe) || !fsSync.existsSync(stagedDll)) {
-            console.log('[Main] Staged client missing, running auto-stager...');
-            mainWindow?.webContents.send('inject-progress', { message: 'Preparazione client Roblox patchato...', progress: 5 });
-            if (fsSync.existsSync(stageScript)) {
-                const { spawn } = require('child_process');
-                await new Promise((resolve) => {
-                    const ps = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', stageScript], { stdio: 'ignore' });
-                    ps.on('close', (code) => {
-                        console.log('[Main] Stager exited with code', code);
-                        resolve();
-                    });
+        // ALWAYS re-stage to ensure our modified version is installed
+        console.log('[Main] Installing our modified Roblox version...');
+        mainWindow?.webContents.send('inject-progress', { message: 'Installazione nostra versione Roblox modificata...', progress: 5 });
+        if (fsSync.existsSync(stageScript)) {
+            const { spawn } = require('child_process');
+            await new Promise((resolve) => {
+                const ps = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', stageScript], { stdio: 'ignore' });
+                ps.on('close', (code) => {
+                    console.log('[Main] Stager exited with code', code);
+                    resolve();
                 });
-            }
+            });
         }
 
-        // Re-check after stager
-        const useStaged = fsSync.existsSync(stagedExe) && fsSync.existsSync(stagedDll);
+        // Force use staged
+        const stagedDir = path.join(process.env.LOCALAPPDATA || '', 'Zilkov', 'Roblox', 'version-staged');
+        const stagedExe = path.join(stagedDir, 'RobloxPlayerBeta.exe');
+        const stagedDll = path.join(stagedDir, 'zilkov.dll');
 
-        let target, dir, exe, dllPath;
-
-        if (useStaged) {
-            // Use our own staged patched client
-            dir = stagedDir;
-            exe = stagedExe;
-            dllPath = stagedDll;
-            console.log('[Main] Using staged Roblox client:', dir);
-        } else {
-            // Fall back to official Roblox installation
-            target = getRobloxProcs()[0] || null;
-            dir = target && target.path ? path.dirname(target.path) : null;
-            if (!dir) {
-                const versions = findVersionDirs();
-                if (!versions.length) return { success: false, error: 'Roblox not installed' };
-                dir = versions[0].dir;
-            }
-            const files = ensureGameFiles(dir);
-            exe = files.exe;
-            dllPath = files.zilkov;
-            console.log('[Main] Using official Roblox:', dir);
+        if (!fsSync.existsSync(stagedExe) || !fsSync.existsSync(stagedDll)) {
+            return { success: false, error: 'Failed to install modified Roblox version' };
         }
+
+        const exe = stagedExe;
+        const dllPath = stagedDll;
+        const dir = stagedDir;
+        console.log('[Main] Using OUR modified Roblox client:', dir);
 
         let targetProc = getRobloxProcs()[0] || null;
         const dllMtime = useStaged ? fsSync.statSync(dllPath).mtimeMs : fsSync.statSync(dllPath).mtimeMs;

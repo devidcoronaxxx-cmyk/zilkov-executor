@@ -21,13 +21,14 @@ Stealth injection stack (all bundled, no external executables):
 - ETW patching (EtwEventWrite patched to return STATUS_SUCCESS)
 - String obfuscation (XOR-encrypted strings)
 
-Auto-staging Roblox client (on Attach):
-- Detects missing staged client
-- Runs PowerShell stager automatically
-- Copies official Roblox to %LOCALAPPDATA%\Zilkov\Roblox\version-staged
-- Applies binary patch to RobloxPlayerBeta.dll (integrity + hyperion checks)
+Forced modified Roblox client (on Attach):
+- ALWAYS uses version-a6be0dc9d0dd480e (hardcoded)
+- Copies it to %LOCALAPPDATA%\Zilkov\Roblox\version-staged
+- Applies binary patch to RobloxPlayerBeta.dll (integrity + hyperion checks DISABLED)
 - Copies executor.dll as zilkov.dll in staged folder
-- Launches patched client instead of official installation
+- Hyperion/Byfron DISABLED via binary patch
+- Launches ONLY our modified client, never official Roblox
+- executor.dll copied as zilkov.dll in staged folder
 
 Loader files are bundled: just install and launch.
 
