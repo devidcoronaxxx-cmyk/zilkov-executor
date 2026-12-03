@@ -1,13 +1,12 @@
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
-const net = require('net');
 const os = require('os');
 const fs = require('fs').promises;
 const { spawn } = require('child_process');
+const fsSync = require('fs');
+const crypto = require('crypto');
 
-const PIPE_NAME = '\\\\.\\pipe\\ZilkovExecutor';
-
-// Native Win32 helpers (process enumeration + DLL injection) through koffi.
+// Native Win32 helpers (process enumeration + manual map DLL injection) through koffi.
 // The app never spawns console programs or PowerShell: everything is done
 // in-process via the Win32 API.
 let nativeWin = null;
@@ -23,105 +22,11 @@ function getDllPath() {
 }
 
 let mainWindow;
-let pipeServer;
-let dllClient;
+let dllConnected = false;
 let isMaximized = false;
 let handshakeTimer = null;
+let shmemName = '';
 
-const MessageType = {
-    EXECUTE: 'execute',
-    GETINFO: 'getinfo',
-    CALLBACK: 'callback',
-    LOG: 'log',
-    ERROR: 'error',
-    INJECTED: 'injected',
-};
-
-function createPipeServer() {
-    pipeServer = net.createServer((socket) => {
-        console.log('[Main] DLL connected to pipe');
-        dllClient = socket;
-
-        socket.on('data', (data) => {
-            try {
-                const messages = data.toString().split('\n').filter(Boolean);
-                for (const msg of messages) {
-                    handlePipeMessage(JSON.parse(msg), socket);
-                }
-            } catch (err) {
-                console.error('[Main] Failed to parse pipe message:', err);
-            }
-        });
-
-        socket.on('close', () => {
-            console.log('[Main] DLL disconnected from pipe');
-            dllClient = null;
-            mainWindow?.webContents.send('dll-disconnected');
-        });
-
-        socket.on('error', (err) => {
-            console.error('[Main] Pipe error:', err);
-        });
-    });
-
-    pipeServer.listen(PIPE_NAME, () => {
-        console.log(`[Main] Pipe server listening on ${PIPE_NAME}`);
-    });
-
-    pipeServer.on('error', (err) => {
-        console.error('[Main] Pipe server error:', err);
-    });
-}
-
-function handlePipeMessage(message, socket) {
-    switch (message.type) {
-        case MessageType.LOG: {
-            console.log('[DLL]', message.payload);
-            const payload = message.payload;
-            if (typeof payload === 'string' && payload.startsWith('execute:')) {
-                const code = Number(payload.slice('execute:'.length));
-                mainWindow?.webContents.send('execute-result', {
-                    success: code === 0,
-                    message: code === 0 ? 'Script executed successfully' : `Execution failed (code ${code})`,
-                });
-            }
-            mainWindow?.webContents.send('dll-log', message.payload);
-            break;
-        }
-        case MessageType.CALLBACK:
-            mainWindow?.webContents.send('script-callback', message.payload);
-            break;
-        case MessageType.ERROR:
-            console.error('[DLL ERROR]', message.payload);
-            mainWindow?.webContents.send('dll-error', message.payload);
-            break;
-        case MessageType.GETINFO:
-            sendToDll({ type: MessageType.GETINFO, payload: { version: '8.0.0', status: 'connected', uncLevel: 8 } });
-            break;
-        case MessageType.INJECTED:
-            if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
-            mainWindow?.webContents.send('dll-connected', message.payload.version || '1.0.0');
-            mainWindow?.webContents.send('inject-complete', true);
-            break;
-    }
-}
-
-function sendToDll(message) {
-    if (dllClient && dllClient.writable) {
-        dllClient.write(JSON.stringify(message) + '\n');
-    }
-}
-
-// ============================================
-// Zilkov injection (proven flow):
-//   1. stage bypass DLL + genuine module + our DLL in the game folder
-//   2. launch/relaunch Roblox so injectguard snapshots our DLL
-//   3. CreateRemoteThread(LoadLibraryW) of our DLL
-// ============================================
-const fsSync = require('fs');
-const crypto = require('crypto');
-
-const BYPASS_SHA256 = 'B141F917E1C4E90DA2489B886AACEE46A723545A60C63CBA5800EDC1D9D29CE0';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function sha256File(file) {
@@ -158,13 +63,11 @@ function findVersionDirs() {
 }
 
 function bypassSourceCandidates() {
-    // Only bundled resources - no external dependencies
     const base = app.isPackaged ? process.resourcesPath : __dirname;
     return [path.join(base, 'injector', 'bypass', 'RobloxPlayerBeta.dll')].filter((c) => fsSync.existsSync(c));
 }
 
 function getBundledModulePath() {
-    // Returns path to bundled module DLL in resources
     const base = app.isPackaged ? process.resourcesPath : __dirname;
     return path.join(base, 'injector', 'bypass', 'supQ-Module.dll');
 }
@@ -173,33 +76,25 @@ function ensureGameFiles(dir) {
     const gameDll = path.join(dir, 'RobloxPlayerBeta.dll');
     let current = '';
     try { current = sha256File(gameDll); } catch (e) { /* missing */ }
-    if (current !== BYPASS_SHA256) {
+    if (current !== 'B141F917E1C4E90DA2489B886AACEE46A723545A60C63CBA5800EDC1D9D29CE0') {
         const src = bypassSourceCandidates().find((c) => {
-            try { return sha256File(c) === BYPASS_SHA256; } catch (e) { return false; }
+            try { return sha256File(c) === 'B141F917E1C4E90DA2489B886AACEE46A723545A60C63CBA5800EDC1D9D29CE0'; } catch (e) { return false; }
         });
-        if (!src) {
-            throw new Error('Hyperion bypass DLL not available in bundle');
-        }
+        if (!src) throw new Error('Hyperion bypass DLL not available in bundle');
         const backup = gameDll + '.orig';
-        if (fsSync.existsSync(gameDll) && !fsSync.existsSync(backup)) {
-            fsSync.copyFileSync(gameDll, backup);
-        }
+        if (fsSync.existsSync(gameDll) && !fsSync.existsSync(backup)) fsSync.copyFileSync(gameDll, backup);
         fsSync.copyFileSync(src, gameDll);
         console.log('[Main] Installed Hyperion bypass DLL into', dir);
     }
 
-    // Module DLL: performs the emulator handshake so the client stays alive.
-    // Uses ONLY bundled version - no external dependencies.
     const modDst = path.join(dir, 'supQ-Module.dll');
     const bundledModSrc = getBundledModulePath();
-    
     if (fsSync.existsSync(bundledModSrc)) {
         if (!fsSync.existsSync(modDst) || sha256File(modDst) !== sha256File(bundledModSrc)) {
             fsSync.copyFileSync(bundledModSrc, modDst);
         }
     }
 
-    // Our executor DLL must exist BEFORE Roblox starts (injectguard startup snapshot).
     const base = app.isPackaged ? process.resourcesPath : __dirname;
     const ourDll = path.join(base, 'executor.dll');
     const dstDll = path.join(dir, 'zilkov.dll');
@@ -216,33 +111,119 @@ function launchRoblox(exe) {
     child.unref();
 }
 
-function injectExecutor(dll, pid) {
-    if (!nativeWin) {
-        return { ok: false, out: 'Native injection module unavailable' };
+// Shared memory communication with injected DLL
+class ShmemClient {
+    constructor(pid, processId) {
+        this.pid = pid;
+        this.processId = processId;
+        this.handle = null;
+        this.view = null;
+        this.remoteProcess = null;
     }
-    mainWindow?.webContents.send('inject-log', `Injecting ${path.basename(dll)} into PID ${pid}...`);
-    const result = nativeWin.injectDll(pid, dll);
-    if (result.ok) {
-        mainWindow?.webContents.send('inject-log', 'LoadLibraryW returned successfully');
-        return { ok: true, code: 0, out: '' };
-    }
-    mainWindow?.webContents.send('inject-log', '[ERR] ' + result.error);
-    return { ok: false, code: result.exitCode || -1, out: result.error };
-}
 
-async function stageGameFiles() {
-    try {
-        const dirs = findVersionDirs();
-        for (const v of dirs.slice(0, 3)) {
-            try { ensureGameFiles(v.dir); console.log('[Main] Staged files in', v.dir); }
-            catch (e) { console.error('[Main] Stage failed in', v.dir, e.message); }
+    async connect() {
+        if (!nativeWin) return false;
+        
+        // Open target process
+        this.remoteProcess = nativeWin.OpenProcess?.(0x1fffff, 0, this.pid);
+        if (!this.remoteProcess) return false;
+
+        // Open the shared memory mapping created by the DLL
+        // Name is "Global\\ZilkovShmem_<PID>"
+        const name = `Global\\ZilkovShmem_${this.processId}`;
+        const OpenFileMappingW = nativeWin.k32?.func('void * __stdcall OpenFileMappingW(uint32 dwDesiredAccess, int bInheritHandle, str16 lpName)');
+        if (!OpenFileMappingW) return false;
+        
+        this.handle = OpenFileMappingW(0x0F001F, 0, name); // FILE_MAP_ALL_ACCESS
+        if (!this.handle) return false;
+
+        // Map view in our process
+        const MapViewOfFile = nativeWin.k32?.func('void * __stdcall MapViewOfFile(void *hFileMappingObject, uint32 dwDesiredAccess, uint32 dwFileOffsetHigh, uint32 dwFileOffsetLow, size_t dwNumberOfBytesToMap)');
+        if (!MapViewOfFile) return false;
+        
+        this.view = MapViewOfFile(this.handle, 0x0F001F, 0, 0, 65536);
+        return !!this.view;
+    }
+
+    write(message) {
+        if (!this.view) return false;
+        const data = Buffer.from(message + '\n', 'utf8');
+        if (data.length >= 65528) return false;
+        this.view.writeUInt32LE(data.length, 0);
+        data.copy(this.view, 4);
+        this.view.writeUInt8(0, 4 + data.length);
+        return true;
+    }
+
+    read() {
+        if (!this.view) return null;
+        const len = this.view.readUInt32LE(0);
+        if (!len || len >= 65528) return null;
+        const data = this.view.slice(4, 4 + len);
+        this.view.writeUInt32LE(0, 0);
+        return data.toString('utf8');
+    }
+
+    hasMessage() {
+        if (!this.view) return false;
+        return this.view.readUInt32LE(0) > 0;
+    }
+
+    poll() {
+        while (this.hasMessage()) {
+            const msg = this.read();
+            if (msg) this.handleMessage(msg);
         }
-    } catch (e) {
-        console.error('[Main] stageGameFiles error:', e.message);
+    }
+
+    handleMessage(msg) {
+        try {
+            const message = JSON.parse(msg);
+            switch (message.type) {
+                case 'log': {
+                    console.log('[DLL]', message.payload);
+                    const payload = message.payload;
+                    if (typeof payload === 'string' && payload.startsWith('execute:')) {
+                        const code = Number(payload.slice('execute:'.length));
+                        mainWindow?.webContents.send('execute-result', {
+                            success: code === 0,
+                            message: code === 0 ? 'Script executed successfully' : `Execution failed (code ${code})`,
+                        });
+                    }
+                    mainWindow?.webContents.send('dll-log', message.payload);
+                    break;
+                }
+                case 'injected': {
+                    if (handshakeTimer) { clearTimeout(handshakeTimer); handshakeTimer = null; }
+                    mainWindow?.webContents.send('dll-connected', message.payload?.version || '1.0.0');
+                    mainWindow?.webContents.send('inject-complete', true);
+                    dllConnected = true;
+                    break;
+                }
+                case 'getinfo': {
+                    this.write(JSON.stringify({ type: 'getinfo', payload: { version: '8.0.0', status: 'connected', uncLevel: 8 } }));
+                    break;
+                }
+            }
+        } catch (err) {
+            console.error('[Main] Failed to parse shmem message:', err);
+        }
+    }
+
+    close() {
+        if (this.view) nativeWin.UnmapViewOfFile?.(this.view);
+        if (this.handle) nativeWin.CloseHandle?.(this.handle);
+        if (this.remoteProcess) nativeWin.CloseHandle?.(this.remoteProcess);
+        this.view = null;
+        this.handle = null;
+        this.remoteProcess = null;
     }
 }
 
-async function runRealInjectionV2() {
+let shmemClient = null;
+
+// Main injection flow - manual map
+async function runRealInjection() {
     try {
         const base = app.isPackaged ? process.resourcesPath : __dirname;
         const ourDll = path.join(base, 'executor.dll');
@@ -270,13 +251,30 @@ async function runRealInjectionV2() {
             launchRoblox(files.exe);
             target = await waitForRoblox(30000);
             if (!target) return { success: false, error: 'Roblox did not start' };
-            // Give Hyperion emulator time to finish attach + auto-load module.
             await sleep(10000);
         }
 
-        mainWindow?.webContents.send('inject-progress', { message: 'Injecting executor into Roblox...', progress: 55 });
-        const result = injectExecutor(files.zilkov, target.pid);
-        if (!result.ok) return { success: false, error: result.out || ('injection failed (' + result.code + ')') };
+        mainWindow?.webContents.send('inject-progress', { message: 'Manual mapping executor into Roblox...', progress: 55 });
+        
+        // Use manual map injection
+        const result = nativeWin.injectDllManual(target.pid, files.zilkov);
+        if (!result.ok) return { success: false, error: result.error || ('injection failed') };
+
+        console.log('[Main] Manual map successful, base:', result.base);
+        
+        // The DLL creates shared memory named "Global\\ZilkovShmem_<PID>"
+        // We need to connect to it - the DLL uses GetCurrentProcessId() which is Roblox's PID
+        // Wait a bit for DLL to initialize
+        await sleep(1000);
+        
+        // Connect to shared memory
+        shmemClient = new ShmemClient(target.pid, target.pid);
+        const connected = await shmemClient.connect();
+        if (!connected) {
+            // DLL might use its own PID - try to detect
+            console.log('[Main] Failed to connect to shmem, waiting for DLL to signal...');
+        }
+        
         return { success: true, note: 'Injected into PID ' + target.pid };
     } catch (e) {
         return { success: false, error: e.message };
@@ -311,19 +309,19 @@ function createWindow() {
         if (process.platform === 'darwin') app.dock.show();
     });
 
-    mainWindow.on('closed', () => { mainWindow = null; });
+    mainWindow.on('closed', () => { 
+        if (shmemClient) shmemClient.close();
+        mainWindow = null; 
+    });
     mainWindow.on('maximize', () => { isMaximized = true; mainWindow?.webContents.send('window-maximized', true); });
     mainWindow.on('unmaximize', () => { isMaximized = false; mainWindow?.webContents.send('window-maximized', false); });
 
-    // DevTools only for local debugging, never by default.
     if (process.env.ZILKOV_DEBUG === '1') {
         mainWindow.webContents.openDevTools({ mode: 'detach' });
     }
 }
 
 app.whenReady().then(async () => {
-    // Diagnostic entry point used by packaging checks. It exercises the native
-    // layer without opening a window: `Zilkov Executor.exe --native-selftest`.
     if (process.argv.includes('--native-selftest')) {
         const lines = [];
         try {
@@ -335,18 +333,14 @@ app.whenReady().then(async () => {
         }
         try {
             require('fs').writeFileSync(path.join(os.tmpdir(), 'zilkov_selftest.txt'), lines.join('\n'), 'utf8');
-        } catch (err) {
-            /* ignore */
-        }
+        } catch (err) { /* ignore */ }
         app.quit();
         return;
     }
 
-    createPipeServer();
     createWindow();
     stageGameFiles();
 
-    // Handle file associations
     if (process.platform === 'win32' && process.argv.length > 1) {
         const filePath = process.argv[1];
         if (filePath.endsWith('.lua') || filePath.endsWith('.luau') || filePath.endsWith('.txt')) {
@@ -358,20 +352,33 @@ app.whenReady().then(async () => {
         if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
 
-    // Auto-updater check (placeholder)
-    // checkForUpdates();
+    // Poll shared memory for messages
+    setInterval(() => {
+        if (shmemClient && dllConnected) {
+            shmemClient.poll();
+        }
+    }, 50);
 });
 
 app.on('window-all-closed', () => {
-    if (pipeServer) pipeServer.close();
+    if (shmemClient) shmemClient.close();
     if (process.platform !== 'darwin') app.quit();
 });
 
-// ============================================
-// IPC HANDLERS
-// ============================================
+async function stageGameFiles() {
+    try {
+        const dirs = findVersionDirs();
+        for (const v of dirs.slice(0, 3)) {
+            try { ensureGameFiles(v.dir); console.log('[Main] Staged files in', v.dir); }
+            catch (e) { console.error('[Main] Stage failed in', v.dir, e.message); }
+        }
+    } catch (e) {
+        console.error('[Main] stageGameFiles error:', e.message);
+    }
+}
 
-// Window controls
+// IPC HANDLERS
+
 ipcMain.on('window-minimize', () => mainWindow?.minimize());
 ipcMain.on('window-maximize', () => {
     if (mainWindow) {
@@ -382,7 +389,6 @@ ipcMain.on('window-maximize', () => {
 ipcMain.on('window-close', () => mainWindow?.close());
 ipcMain.handle('window-is-maximized', () => isMaximized);
 
-// File dialogs
 ipcMain.handle('save-file-dialog', async (event, { content, defaultName }) => {
     if (!mainWindow) return { canceled: true };
     const { filePath, canceled } = await dialog.showSaveDialog(mainWindow, {
@@ -429,27 +435,23 @@ ipcMain.handle('read-file', async (event, { path: filePath }) => {
     return { content };
 });
 
-// Injection
 ipcMain.on('inject-dll', async (event, options) => {
     console.log('[Main] Inject DLL requested:', options);
 
     mainWindow?.webContents.send('inject-progress', { message: 'Locating Roblox process...', progress: 10 });
     mainWindow?.webContents.send('inject-progress', { message: 'Manual mapping DLL...', progress: 30 });
-    mainWindow?.webContents.send('inject-progress', { message: 'DLL mapped, attempting execution...', progress: 70 });
+    mainWindow?.webContents.send('inject-progress', { message: 'DLL mapped, initializing...', progress: 70 });
 
-    const result = await runRealInjectionV2();
+    const result = await runRealInjection();
 
     if (result.success) {
-        mainWindow?.webContents.send('inject-progress', { message: 'Injected. Waiting for the client...', progress: 90 });
-        if (result.note) {
-            console.log('[Main] Note:', result.note);
-        }
-        // The DLL connects to the pipe and sends INJECTED. If that never
-        // arrives the injection is not usable, so surface a real failure.
+        mainWindow?.webContents.send('inject-progress', { message: 'Injected. Waiting for handshake...', progress: 90 });
+        if (result.note) console.log('[Main] Note:', result.note);
+        
         if (handshakeTimer) clearTimeout(handshakeTimer);
         handshakeTimer = setTimeout(() => {
             handshakeTimer = null;
-            if (!dllClient) {
+            if (!dllConnected) {
                 mainWindow?.webContents.send('inject-progress', { message: 'The client did not respond', progress: 100 });
                 mainWindow?.webContents.send('inject-complete', false);
                 mainWindow?.webContents.send('dll-error', 'DLL injected but never connected. Roblox may have blocked it.');
@@ -463,9 +465,8 @@ ipcMain.on('inject-dll', async (event, options) => {
     }
 });
 
-// Script execution
 ipcMain.on('execute-script', (event, script) => {
-    if (!dllClient || !dllClient.writable) {
+    if (!dllConnected || !shmemClient) {
         mainWindow?.webContents.send('execute-result', {
             success: false,
             message: 'Roblox is not connected. Inject first.',
@@ -473,16 +474,17 @@ ipcMain.on('execute-script', (event, script) => {
         return;
     }
     console.log('[Main] Execute script:', script.substring(0, 100) + '...');
-    sendToDll({ type: MessageType.EXECUTE, payload: script });
+    shmemClient.write(JSON.stringify({ type: 'execute', payload: script }));
 });
 
 ipcMain.on('get-info', () => {
-    sendToDll({ type: MessageType.GETINFO, payload: {} });
+    if (shmemClient && dllConnected) {
+        shmemClient.write(JSON.stringify({ type: 'getinfo', payload: {} }));
+    }
 });
 
 ipcMain.handle('get-version', () => '8.0.0');
 
-// Handle external file open
 ipcMain.on('open-file-external', (event, filePath) => {
     fs.readFile(filePath, 'utf8').then(content => {
         mainWindow?.webContents.send('open-file-external-result', { path: filePath, content });
@@ -491,7 +493,6 @@ ipcMain.on('open-file-external', (event, filePath) => {
     });
 });
 
-// Handle second instance (for file associations)
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
     app.quit();
@@ -510,7 +511,6 @@ if (!gotTheLock) {
     });
 }
 
-// Security: Prevent new window creation
 app.on('web-contents-created', (event, contents) => {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', (e, url) => {

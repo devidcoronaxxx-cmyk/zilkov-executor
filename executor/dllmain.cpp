@@ -1,4 +1,5 @@
 // Zilkov Executor - Full Lua 5.4.6 Roblox Executor DLL
+// Stealth edition: manual mapping compatible, shared memory comms
 // Offsets da Credoxy 3.1.7 (version 2c6fd5e09aaf4cfa)
 // Compile: build.bat
 
@@ -31,12 +32,12 @@ extern "C" {
 namespace Offsets {
     // DataModel
     inline constexpr uintptr_t DataModel = 0x1F8;
-    inline constexpr uintptr_t Players = 0x70;        // Children pointer da DataModel
-    inline constexpr uintptr_t LocalPlayer = 0x118;   // da DataModel
-    inline constexpr uintptr_t ScriptContext = 0x440; // da DataModel
-    inline constexpr uintptr_t GameLoaded = 0x5B8;    // da DataModel
-    inline constexpr uintptr_t PlaceId = 0x1A0;       // da DataModel
-    inline constexpr uintptr_t JobId = 0x108;         // da DataModel
+    inline constexpr uintptr_t Players = 0x70;
+    inline constexpr uintptr_t LocalPlayer = 0x118;
+    inline constexpr uintptr_t ScriptContext = 0x440;
+    inline constexpr uintptr_t GameLoaded = 0x5B8;
+    inline constexpr uintptr_t PlaceId = 0x1A0;
+    inline constexpr uintptr_t JobId = 0x108;
 
     // Instance
     inline constexpr uintptr_t NameContainer = 0x68;
@@ -46,13 +47,13 @@ namespace Offsets {
     inline constexpr uintptr_t ChildStride = 0x10;
 
     // Luau - verified by signature scan on live client
-    inline constexpr uintptr_t ScriptContextToLuaState = 0x208;  // from dumper: ScriptContext.LuaStateAlt = 520 (0x208) - LuaState (0x200) gave 0xFFFFFFFF
-    inline const uintptr_t Luau_Execute = 0x258EAC0;       // verified: cmp byte ptr [rcx+6],0 / jne
-    inline const uintptr_t lua_resume = 0x25577C0;         // TODO: find exact, using old for now
-    inline const uintptr_t luaL_loadstring = 0x255B230;    // verified: standard prologue
-    inline const uintptr_t lua_pcall = 0x254D740;          // verified: standard prologue
-    inline const uintptr_t luaD_rawrunprotected = 0x1964AB5; // verified: mov [rsp+8],rcx / sub rsp,38 / mov rax,rdx
-    inline constexpr uintptr_t ScriptContextOffset = 0x438;  // found by scanning (was 0x440 in dumper)
+    inline constexpr uintptr_t ScriptContextToLuaState = 0x208;
+    inline const uintptr_t Luau_Execute = 0x258EAC0;
+    inline const uintptr_t lua_resume = 0x25577C0;
+    inline const uintptr_t luaL_loadstring = 0x255B230;
+    inline const uintptr_t lua_pcall = 0x254D740;
+    inline const uintptr_t luaD_rawrunprotected = 0x1964AB5;
+    inline constexpr uintptr_t ScriptContextOffset = 0x438;
 
     // Task Scheduler
     inline const uintptr_t TaskScheduler = 0x8DA5D98;
@@ -65,6 +66,85 @@ namespace Offsets {
     // FFlags
     inline const uintptr_t GetFFlag = 0x498A7C0;
     inline const uintptr_t SetFFlag = 0x4989CC0;
+}
+
+// ========== SHARED MEMORY COMMUNICATION ==========
+namespace ShmemComm {
+    static HANDLE g_hMapFile = nullptr;
+    static void* g_pView = nullptr;
+    static const char* SHMEM_NAME = L"Global\\ZilkovShmem_";
+    static const size_t SHMEM_SIZE = 65536;
+    static uint32_t g_processId = 0;
+
+    // Generate unique name based on process ID
+    static std::wstring GetShmemName() {
+        wchar_t buf[128];
+        swprintf(buf, 128, L"Global\\ZilkovShmem_%lu", GetCurrentProcessId());
+        return std::wstring(buf);
+    }
+
+    bool Initialize() {
+        std::wstring name = GetShmemName();
+        g_hMapFile = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, SHMEM_SIZE, name.c_str());
+        if (!g_hMapFile) return false;
+
+        g_pView = MapViewOfFile(g_hMapFile, FILE_MAP_ALL_ACCESS, 0, 0, SHMEM_SIZE);
+        if (!g_pView) {
+            CloseHandle(g_hMapFile);
+            g_hMapFile = nullptr;
+            return false;
+        }
+        g_processId = GetCurrentProcessId();
+        return true;
+    }
+
+    void Cleanup() {
+        if (g_pView) { UnmapViewOfFile(g_pView); g_pView = nullptr; }
+        if (g_hMapFile) { CloseHandle(g_hMapFile); g_hMapFile = nullptr; }
+    }
+
+    // Write message to shared memory
+    bool WriteMessage(const char* msg) {
+        if (!g_pView) return false;
+        size_t len = strlen(msg);
+        if (len >= SHMEM_SIZE - 8) return false;
+        
+        uint32_t* lenPtr = (uint32_t*)g_pView;
+        char* dataPtr = (char*)g_pView + 4;
+        
+        *lenPtr = (uint32_t)len;
+        memcpy(dataPtr, msg, len);
+        dataPtr[len] = '\0';
+        return true;
+    }
+
+    // Read message from shared memory (blocking with timeout)
+    bool ReadMessage(char* outBuf, size_t outSize, DWORD timeoutMs = 5000) {
+        if (!g_pView) return false;
+        
+        DWORD start = GetTickCount();
+        while (GetTickCount() - start < timeoutMs) {
+            uint32_t* lenPtr = (uint32_t*)g_pView;
+            char* dataPtr = (char*)g_pView + 4;
+            
+            uint32_t len = *lenPtr;
+            if (len > 0 && len < SHMEM_SIZE - 8) {
+                if (len >= outSize) len = outSize - 1;
+                memcpy(outBuf, dataPtr, len);
+                outBuf[len] = '\0';
+                *lenPtr = 0; // Clear for next message
+                return true;
+            }
+            Sleep(10);
+        }
+        return false;
+    }
+
+    bool HasMessage() {
+        if (!g_pView) return false;
+        uint32_t* lenPtr = (uint32_t*)g_pView;
+        return *lenPtr > 0;
+    }
 }
 
 // ========== PATTERN SCANNER ==========
@@ -124,18 +204,14 @@ uintptr_t GetDataModel() {
 
 uintptr_t GetPlayers(uintptr_t dataModel) {
     if (!dataModel) return 0;
-    // DataModel->Children (0x70) -> instanza Players da cercare per nome
     uintptr_t children = ReadPtr(dataModel + Offsets::Players);
     if (!children) return 0;
-    // Scansiona la lista children per "Players"
     for (int i = 0; i < 100; i++) {
         uintptr_t child = ReadPtr(children + i * Offsets::ChildStride);
         if (!child) continue;
         char nameBuf[64] = {0};
         memcpy(nameBuf, (char*)child, 63);
-        if (strstr(nameBuf, "Players")) {
-            return child;
-        }
+        if (strstr(nameBuf, "Players")) return child;
     }
     return 0;
 }
@@ -238,7 +314,7 @@ void InitLua() {
     Log("Lua 5.4.6 initialized");
 }
 
-// ========== PIPE / EXECUTION ==========
+// ========== JSON HELPERS ==========
 static bool JsonGetString(const std::string& json, const std::string& key, std::string& out) {
     std::string pat = "\"" + key + "\":\"";
     size_t p = json.find(pat);
@@ -265,7 +341,7 @@ static bool JsonGetString(const std::string& json, const std::string& key, std::
     return true;
 }
 
-// Runs a script on Roblox's own Luau state (ScriptContext).
+// ========== EXECUTION CORE ==========
 static int RunCore(const char* src) {
     Log("RunCore: START src=%.50s", src);
     uintptr_t exeBase = GetRobloxBase();
@@ -275,9 +351,7 @@ static int RunCore(const char* src) {
     uintptr_t pcallAddr = exeBase + Offsets::lua_pcall;
     Log("RunCore: loadAddr=0x%p pcallAddr=0x%p", (void*)loadAddr, (void*)pcallAddr);
     
-    // Try to get DataModel - the value at exeBase+0x1F8 might be FakeDataModel
-    // From dumper: FakeDataModel at RVA 0x8E16368, RealDataModel at FakeDataModel+0x1F8
-    uintptr_t fakeDmAddr = exeBase + 0x8E16368;  // FakeDataModel.Pointer from dumper
+    uintptr_t fakeDmAddr = exeBase + 0x8E16368;
     uintptr_t fakeDm = 0;
     __try { fakeDm = ReadPtr(fakeDmAddr); }
     __except (EXCEPTION_EXECUTE_HANDLER) { fakeDm = 0; }
@@ -285,12 +359,11 @@ static int RunCore(const char* src) {
     
     uintptr_t dm = 0;
     if (fakeDm) {
-        __try { dm = ReadPtr(fakeDm + 0x1F8); }  // FakeDataModel.RealDataModel = 0x1F8
+        __try { dm = ReadPtr(fakeDm + 0x1F8); }
         __except (EXCEPTION_EXECUTE_HANDLER) { dm = 0; }
     }
     Log("RunCore: RealDataModel from FakeDataModel = 0x%p", (void*)dm);
     
-    // Fallback: try the old offset
     if (!dm) {
         __try { dm = ReadPtr(exeBase + Offsets::DataModel); }
         __except (EXCEPTION_EXECUTE_HANDLER) { dm = 0; }
@@ -300,13 +373,11 @@ static int RunCore(const char* src) {
     if (!dm) { Log("RunCore: no DataModel found"); return -1; }
     Log("RunCore: dm=0x%p", (void*)dm);
     
-    // Verify DataModel by reading ClassDescriptor (should be non-zero)
     uintptr_t classDesc = 0;
     __try { classDesc = ReadPtr(dm + Offsets::ClassDescriptor); }
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("RunCore: EXCEPTION reading ClassDescriptor at dm+0x%X", Offsets::ClassDescriptor); }
     Log("RunCore: ClassDescriptor=0x%p", (void*)classDesc);
     
-    // Use verified ScriptContext offset
     uintptr_t sc = 0;
     __try { sc = ReadPtr(dm + Offsets::ScriptContextOffset); }
     __except (EXCEPTION_EXECUTE_HANDLER) { sc = 0; }
@@ -314,20 +385,11 @@ static int RunCore(const char* src) {
     Log("RunCore: ScriptContext=0x%p", (void*)sc);
     
     void* L = nullptr;
-    // Check if game is loaded first
     uintptr_t gameLoaded = 0;
-    __try { gameLoaded = ReadPtr(dm + 0x5B8); }  // DataModel.GameLoaded from dumper
+    __try { gameLoaded = ReadPtr(dm + 0x5B8); }
     __except (EXCEPTION_EXECUTE_HANDLER) { gameLoaded = 0; }
     Log("RunCore: GameLoaded flag = %lu", (unsigned long)gameLoaded);
     
-    // Fallback: scan for valid lua_State near ScriptContext
-    // lua_State in Luau typically has: global_State* at offset 0, then stack pointers
-    // global_State has known fields. Scan a region around ScriptContext.
-    Log("RunCore: sc upper=0x%X lower=0x%X", (uint32_t)(sc >> 32), (uint32_t)(sc & 0xFFFFFFFF));
-    
-    // Scan ±64KB around ScriptContext for a valid lua_State
-    // lua_State starts with pointer to global_State. global_State has mainthread pointer at offset 0x80 (approx)
-    // We'll look for a pointer that points to a valid global_State (has non-zero fields)
     uintptr_t scanStart = (sc > 0x10000) ? sc - 0x10000 : 0x10000;
     uintptr_t scanEnd = sc + 0x10000;
     void* foundL = nullptr;
@@ -341,7 +403,6 @@ static int RunCore(const char* src) {
         if (candidate == 0xFFFFFFFF || candidate == 0xFFFFFFFFFFFFFFFF) continue;
         if (candidate < 0x10000) continue;
         
-        // Check if candidate looks like a lua_State: first field should be global_State*
         uintptr_t globalState = 0;
         __try { globalState = ReadPtr(candidate); }
         __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
@@ -349,7 +410,6 @@ static int RunCore(const char* src) {
         if (!globalState) continue;
         if (globalState < 0x10000) continue;
         
-        // global_State should have mainthread pointer at offset ~0x80
         uintptr_t mainThread = 0;
         __try { mainThread = ReadPtr(globalState + 0x80); }
         __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
@@ -363,14 +423,13 @@ static int RunCore(const char* src) {
     }
     
     if (foundL) {
-        // foundL is a lua_State. Get global_State from it, then mainthread from global_State.
         uintptr_t globalState = 0;
-        __try { globalState = ReadPtr((uintptr_t)foundL); }  // lua_State->global_State at offset 0
+        __try { globalState = ReadPtr((uintptr_t)foundL); }
         __except (EXCEPTION_EXECUTE_HANDLER) { globalState = 0; }
         
         uintptr_t mainThread = 0;
         if (globalState) {
-            __try { mainThread = ReadPtr(globalState + 0x80); }  // global_State->mainthread at ~0x80
+            __try { mainThread = ReadPtr(globalState + 0x80); }
             __except (EXCEPTION_EXECUTE_HANDLER) { mainThread = 0; }
         }
         
@@ -386,13 +445,10 @@ static int RunCore(const char* src) {
         return -3;
     }
     
-        // Use luaD_rawrunprotected to execute on Roblox's main thread
-    // This is the proper way to run code on Roblox's lua_State from external thread
     typedef int(__cdecl* LuaDRawRunProtectedFn)(void* L, void* f, void* ud);
     LuaDRawRunProtectedFn rawRun = (LuaDRawRunProtectedFn)(exeBase + Offsets::luaD_rawrunprotected);
     Log("RunCore: luaD_rawrunprotected=0x%p", (void*)rawRun);
     
-    // Context for execution - must persist across the call
     static struct ExecContext {
         const char* source;
         int loadResult;
@@ -436,53 +492,52 @@ static int SafeRun(const char* src) {
     __except (EXCEPTION_EXECUTE_HANDLER) { Log("SafeRun: EXCEPTION caught"); return -99; }
 }
 
-static void PipeThread() {
-    for (int attempt = 0; attempt < 100; ++attempt) {
-        HANDLE h = CreateFileA("\\\\.\\pipe\\ZilkovExecutor",
-                               GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-        if (h == INVALID_HANDLE_VALUE) { Sleep(200); continue; }
+// ========== SHARED MEMORY COMMUNICATION THREAD ==========
+static void ShmemThread() {
+    if (!ShmemComm::Initialize()) {
+        Log("ShmemComm: Failed to initialize shared memory");
+        return;
+    }
+    Log("ShmemComm: Initialized for PID %lu", GetCurrentProcessId());
+    
+    // Send injected notification
+    const char* hello = "{\"type\":\"injected\",\"payload\":{\"version\":\"1.0.0\"}}";
+    ShmemComm::WriteMessage(hello);
+    Log("ShmemComm: Sent INJECTED notification");
 
-        const char* hello = "{\"type\":\"injected\",\"payload\":{\"version\":\"1.0.0\"}}\n";
-        DWORD wrote = 0;
-        WriteFile(h, hello, (DWORD)strlen(hello), &wrote, NULL);
-        Log("Connected to Zilkov pipe, sent INJECTED");
-
-        std::string acc;
-        char buf[8192];
-        while (true) {
-            DWORD rd = 0;
-            if (!ReadFile(h, buf, sizeof(buf), &rd, NULL) || rd == 0) break;
-            acc.append(buf, rd);
-            size_t nl;
-            while ((nl = acc.find('\n')) != std::string::npos) {
-                std::string line = acc.substr(0, nl);
-                acc.erase(0, nl + 1);
+    char buf[8192];
+    while (true) {
+        if (ShmemComm::HasMessage()) {
+            if (ShmemComm::ReadMessage(buf, sizeof(buf), 100)) {
+                std::string line(buf);
                 std::string type;
                 if (!JsonGetString(line, "type", type)) continue;
+                
                 if (type == "execute") {
                     std::string src;
                     JsonGetString(line, "payload", src);
                     int r = SafeRun(src.c_str());
                     Log("Execute result code: %d", r);
-                    std::string reply = "{\"type\":\"log\",\"payload\":\"execute:" +
-                                        std::to_string(r) + "\"}\n";
-                    DWORD w; WriteFile(h, reply.c_str(), (DWORD)reply.size(), &w, NULL);
+                    std::string reply = "{\"type\":\"log\",\"payload\":\"execute:" + std::to_string(r) + "\"}";
+                    ShmemComm::WriteMessage(reply.c_str());
                 } else if (type == "getinfo") {
-                    const char* info = "{\"type\":\"getinfo\",\"payload\":{\"version\":\"1.0.0\",\"status\":\"connected\",\"uncLevel\":8}}\n";
-                    DWORD w; WriteFile(h, info, (DWORD)strlen(info), &w, NULL);
+                    const char* info = "{\"type\":\"getinfo\",\"payload\":{\"version\":\"1.0.0\",\"status\":\"connected\",\"uncLevel\":8}}";
+                    ShmemComm::WriteMessage(info);
+                } else if (type == "ping") {
+                    const char* pong = "{\"type\":\"pong\"}";
+                    ShmemComm::WriteMessage(pong);
                 }
             }
         }
-        CloseHandle(h);
-        Log("Zilkov pipe disconnected");
-        return;
+        Sleep(50);
     }
-    Log("Could not connect to Zilkov pipe");
+    
+    ShmemComm::Cleanup();
 }
 
-static DWORD WINAPI PipeThreadProc(LPVOID) { PipeThread(); return 0; }
+static DWORD WINAPI ShmemThreadProc(LPVOID) { ShmemThread(); return 0; }
 
-// ========== DLL MAIN ==========
+// ========== GAME INFO LOGGING ==========
 static void LogGameInfo() {
     uintptr_t exeBase = GetRobloxBase();
     if (!exeBase) {
@@ -505,8 +560,6 @@ static void LogGameInfo() {
         Log("ScriptContext Lua state: 0x%p", L);
     }
 
-    // Children scan is best-effort: malformed offsets must never take the
-    // process down, so guard it.
     __try {
         uintptr_t players = GetPlayers(dataModel);
         if (players) {
@@ -520,17 +573,14 @@ static void LogGameInfo() {
     }
 }
 
-DWORD WINAPI MainThread(LPVOID lpParam) {
+// ========== MAIN THREAD ==========
+static DWORD WINAPI MainThread(LPVOID lpParam) {
     Sleep(500);
 
-    // Bring up logging + IPC first: the UI must be able to attach even when
-    // the user has not joined a game yet.
     InitLua();
-    CreateThread(nullptr, 0, PipeThreadProc, nullptr, 0, nullptr);
-    Log("Zilkov Executor loaded successfully");
+    CreateThread(nullptr, 0, ShmemThreadProc, nullptr, 0, nullptr);
+    Log("Zilkov Executor loaded successfully (stealth mode)");
 
-    // Then probe game state (guarded), and keep refreshing it so offsets are
-    // read again after the user joins a place.
     while (true) {
         __try { LogGameInfo(); }
         __except (EXCEPTION_EXECUTE_HANDLER) { Log("Game info probe faulted"); }
