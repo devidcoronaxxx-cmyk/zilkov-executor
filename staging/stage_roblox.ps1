@@ -1,25 +1,40 @@
 # Zilkov Roblox Stager
-# Copia il client Roblox ufficiale in cartella dedicata, applica patch e prepara per iniezione
+# Cerca RobloxPlayerBeta.exe in più posizioni (ufficiale + supQ moddata)
+# Applica patch BYFron/Hyperion e installa in staging
 # Eseguire con: powershell -ExecutionPolicy Bypass -File staging\stage_roblox.ps1
 
 $ErrorActionPreference = 'Continue'
 $STAGE_DIR = "$env:LOCALAPPDATA\Zilkov\Roblox\version-staged"
-$ROBLOX_VERSIONS_DIR = "$env:LOCALAPPDATA\Roblox\Versions"
 $SCRIPT_DIR = "$PSScriptRoot"
 
-# FORZA USARE version-a6be0dc9d0dd480e
-$TARGET_VERSION = "version-a6be0dc9d0dd480e"
+Write-Host "[Zilkov] Ricerca RobloxPlayerBeta.exe..." -ForegroundColor Cyan
 
-Write-Host "[Zilkov] Installing OUR modified Roblox version ($TARGET_VERSION)..." -ForegroundColor Cyan
+# 1. Cerca in più posizioni
+$searchPaths = @(
+    "$env:LOCALAPPDATA\Roblox\Versions\*\RobloxPlayerBeta.exe",
+    "$env:LOCALAPPDATA\supQ\Roblox\Versions\*\RobloxPlayerBeta.exe",
+    "$env:USERPROFILE\Desktop\*\RobloxPlayerBeta.exe"
+)
 
-# 1. Verifica che la versione target esista
-$ROBLOX_DIR = "$ROBLOX_VERSIONS_DIR\$TARGET_VERSION"
-if (-not (Test-Path $ROBLOX_DIR)) {
-    Write-Host "[Zilkov] ERRORE: Versione $TARGET_VERSION non trovata in $ROBLOX_VERSIONS_DIR" -ForegroundColor Red
-    Write-Host "[Zilkov] Assicurati che Roblox sia installato e che esista questa versione." -ForegroundColor Red
+$exePaths = @()
+foreach ($sp in $searchPaths) {
+    $found = Get-ChildItem -Path $sp -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $exePaths += $found }
+}
+
+if (-not $exePaths) {
+    Write-Host "[Zilkov] ERRORE: RobloxPlayerBeta.exe non trovato in nessuna posizione" -ForegroundColor Red
+    Write-Host "[Zilkov] Percorsi cercati:" -ForegroundColor Yellow
+    foreach ($sp in $searchPaths) { Write-Host "  $sp" }
     exit 1
 }
-Write-Host "[Zilkov] Usando versione target: $TARGET_VERSION" -ForegroundColor Green
+
+# Usa il primo trovato (preferisce ufficiale, poi supQ)
+$exePath = $exePaths[0]
+$ROBLOX_DIR = Split-Path $exePath.FullName -Parent
+$ROBLOX_VERSION = Split-Path $ROBLOX_DIR -Leaf
+Write-Host "[Zilkov] Trovato: $($exePath.FullName)" -ForegroundColor Green
+Write-Host "[Zilkov] Versione: $ROBLOX_VERSION" -ForegroundColor Green
 
 # 2. Crea directory di staging (sovrascrive sempre)
 if (Test-Path $STAGE_DIR) {
@@ -37,10 +52,10 @@ $PATCHER_PATH = "$SCRIPT_DIR\patch_roblox.exe"
 
 if (Test-Path $DLL_PATH) {
     if (Test-Path $PATCHER_PATH) {
-        Write-Host "[Zilkov] Applicando patch BYFRON/HYPERION bypass a RobloxPlayerBeta.dll..." -ForegroundColor Yellow
+        Write-Host "[Zilkov] Applicando patch BYFron/Hyperion bypass a RobloxPlayerBeta.dll..." -ForegroundColor Yellow
         & $PATCHER_PATH $DLL_PATH
         if ($LASTEXITCODE -eq 0) {
-            Write-Host "[Zilkov] Patch BYFRON/HYPERION applicato con successo" -ForegroundColor Green
+            Write-Host "[Zilkov] Patch BYFron/Hyperion applicato con successo" -ForegroundColor Green
         } else {
             Write-Host "[Zilkov] Patch fallito (codice $LASTEXITCODE). Il client partirà senza bypass." -ForegroundColor Red
         }
@@ -68,7 +83,7 @@ $CONFIG = @{
     exePath = "$STAGE_DIR\RobloxPlayerBeta.exe"
     dllPath = "$STAGE_DIR\zilkov.dll"
     bypassDll = "$STAGE_DIR\RobloxPlayerBeta.dll"
-    sourceVersion = $TARGET_VERSION
+    sourceVersion = $ROBLOX_VERSION
     hyperionBypassed = $true
 } | ConvertTo-Json -Depth 5
 $CONFIG | Out-File -FilePath "$STAGE_DIR\zilkov_config.json" -Encoding utf8

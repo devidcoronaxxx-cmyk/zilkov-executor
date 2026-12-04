@@ -1,12 +1,127 @@
-// Zilkov Roblox Patcher
-// Applica bypass binario a RobloxPlayerBeta.dll per disabilitare i check Byfron/Hyperion
+// Zilkov Roblox Patcher - Aggressive BYFron/Hyperion bypass
 // Compile: cl.exe /O2 /Fe:patch_roblox.exe patch_roblox.cpp
 
 #include <windows.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <vector>
+#include <string>
 
-// Pattern scanner: trova una sequenza di byte nella DLL
+// ============================================================================
+// PATTERN DATABASE - Byfron/Hyperion integrity & anti-debug checks
+// ============================================================================
+
+struct PatchPattern {
+    const char* name;
+    const uint8_t* pattern;
+    const char* mask;
+    size_t patLen;
+    uintptr_t patchOffset; // offset from pattern start to patch
+    const uint8_t* patchBytes;
+    size_t patchLen;
+};
+
+// Pattern 1: Integrity check call (E8 + NOP NOP sled)
+static const uint8_t pat1[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90 };
+static const char* mask1 = "x????xx";
+static const uint8_t patch1[] = { 0x90, 0x90, 0x90, 0x90, 0x90 };
+
+// Pattern 2: Checksum JNE (cmp eax,0 / jne) -> NOP the jne
+static const uint8_t pat2[] = { 0x83, 0xF8, 0x00, 0x0F, 0x85 };
+static const char* mask2 = "xxxx?";
+static const uint8_t patch2[] = { 0x90, 0x90 };
+
+// Pattern 3: Hyperion init (sub rsp,28 / mov rax,[rip]) -> xor eax,eax; ret
+static const uint8_t pat3[] = { 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x05 };
+static const char* mask3 = "xxxxxxx";
+static const uint8_t patch3[] = { 0x31, 0xC0, 0xC3 };
+
+// Pattern 4: IsDebuggerPresent call -> xor eax,eax; ret (always false)
+static const uint8_t pat4[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74 };
+static const char* mask4 = "x????xxx";
+static const uint8_t patch4[] = { 0x31, 0xC0, 0xC3 };
+
+// Pattern 5: CheckRemoteDebuggerPresent call -> xor eax,eax; ret
+static const uint8_t pat5[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x75 };
+static const char* mask5 = "x????xxx";
+static const uint8_t patch5[] = { 0x31, 0xC0, 0xC3 };
+
+// Pattern 6: NtQuerySystemInformation kernel debugger info
+static const uint8_t pat6[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x0F, 0x85 };
+static const char* mask6 = "x????xxx x x";
+static const uint8_t patch6[] = { 0x31, 0xC0, 0xC3 };
+
+// Pattern 7: OutputDebugString call -> ret
+static const uint8_t pat7[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x8B, 0xF8 };
+static const char* mask7 = "x????xx";
+static const uint8_t patch7[] = { 0xC3 };
+
+// Pattern 8: Hardware breakpoint check (Dr0-Dr3) -> NOP conditional
+static const uint8_t pat8[] = { 0x48, 0x8B, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC9, 0x74 };
+static const char* mask8 = "xxx????xxxx";
+static const uint8_t patch8[] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+
+// Pattern 9: RDTSC timing check -> xor eax,eax (zero time)
+static const uint8_t pat9[] = { 0x0F, 0x31, 0x48, 0x0F, 0xAF, 0xC2, 0x48, 0x01 };
+static const char* mask9 = "xxxxxxxx";
+static const uint8_t patch9[] = { 0x31, 0xC0, 0xC3 };
+
+// Pattern 10: Module enumeration integrity -> ret
+static const uint8_t pat10[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x00, 0xE8 };
+static const char* mask10 = "x????xxx?x";
+static const uint8_t patch10[] = { 0x31, 0xC0, 0xC3 };
+
+// Pattern 11: Thread enumeration integrity -> ret
+static const uint8_t pat11[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x00, 0x8B };
+static const char* mask11 = "x????xxx?x";
+static const uint8_t patch11[] = { 0x31, 0xC0, 0xC3 };
+
+// Pattern 12: Handle enumeration integrity -> ret
+static const uint8_t pat12[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x00, 0x83 };
+static const char* mask12 = "x????xxx?x";
+static const uint8_t patch12[] = { 0x31, 0xC0, 0xC3 };
+
+// Pattern 13: ETW EventWrite (secondary) -> xor rax,rax; ret
+static const uint8_t pat13[] = { 0x48, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74 };
+static const char* mask13 = "xxx????xxxx";
+static const uint8_t patch13[] = { 0x48, 0x33, 0xC0, 0xC3 };
+
+// Pattern 14: Callback registration (PsSetCreateProcessNotifyRoutine) -> ret
+static const uint8_t pat14[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xF8, 0x85, 0xC0 };
+static const char* mask14 = "x????xxxx x";
+static const uint8_t patch14[] = { 0xC3 };
+
+// Pattern 15: Memory scan loop (rep stos / scrub memory) -> NOP sled
+static const uint8_t pat15[] = { 0xF3, 0x0F, 0x6F, 0x00, 0xF3, 0x0F, 0x7F };
+static const char* mask15 = "xxxxxxx";
+static const uint8_t patch15[] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+
+static PatchPattern PATCHES[] = {
+    {"integrity_call", pat1, mask1, 7, 1, patch1, 5},
+    {"checksum_jne", pat2, mask2, 5, 3, patch2, 2},
+    {"hyperion_init", pat3, mask3, 7, 0, patch3, 3},
+    {"isdebuggerpresent", pat4, mask4, 8, 1, patch4, 3},
+    {"checkremote_debugger", pat5, mask5, 8, 1, patch5, 3},
+    {"ntquery_systeminfo_debug", pat6, mask6, 9, 1, patch6, 3},
+    {"outputdebugstring", pat7, mask7, 7, 1, patch7, 1},
+    {"hardware_breakpoint", pat8, mask8, 11, 4, patch8, 6},
+    {"rdtsc_timing", pat9, mask9, 8, 0, patch9, 3},
+    {"module_enum_integrity", pat10, mask10, 10, 1, patch10, 3},
+    {"thread_enum_integrity", pat11, mask11, 10, 1, patch11, 3},
+    {"handle_enum_integrity", pat12, mask12, 10, 1, patch12, 3},
+    {"etw_eventwrite_2", pat13, mask13, 11, 5, patch13, 3},
+    {"callback_registration", pat14, mask14, 10, 1, patch14, 1},
+    {"memory_scan_loop", pat15, mask15, 7, 0, patch15, 7},
+};
+
+static const size_t NUM_PATCHES = sizeof(PATCHES) / sizeof(PATCHES[0]);
+
+static size_t g_fileSize = 0;
+
+// ============================================================================
+// PATTERN SCANNER
+// ============================================================================
+
 static uintptr_t FindPattern(const uint8_t* data, size_t size, const uint8_t* pattern, const char* mask, size_t patLen) {
     for (size_t i = 0; i + patLen <= size; i++) {
         bool match = true;
@@ -18,12 +133,19 @@ static uintptr_t FindPattern(const uint8_t* data, size_t size, const uint8_t* pa
     return 0;
 }
 
-// Applica un patch: scrive nuovi byte a un offset assoluto nel file
-static bool ApplyPatch(uint8_t* data, uintptr_t offset, const uint8_t* patch, size_t patchLen) {
-    if (offset + patchLen > 0x10000000) return false; // sanity: within file
-    memcpy(data + offset, patch, patchLen);
+// ============================================================================
+// APPLY PATCH
+// ============================================================================
+
+static bool ApplyPatch(uint8_t* data, uintptr_t fileOffset, const uint8_t* patch, size_t patchLen) {
+    if (fileOffset + patchLen > g_fileSize) return false;
+    memcpy(data + fileOffset, patch, patchLen);
     return true;
 }
+
+// ============================================================================
+// MAIN
+// ============================================================================
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
@@ -38,14 +160,15 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    DWORD fileSize = GetFileSize(hFile, NULL);
-    if (fileSize == INVALID_FILE_SIZE) {
-        printf("Errore: impossibile leggere dimensione file\n");
+    DWORD fileSizeD = GetFileSize(hFile, NULL);
+    if (fileSizeD == INVALID_FILE_SIZE) {
+        printf("Errore: dimensione file non leggibile\n");
         CloseHandle(hFile);
         return 1;
     }
+    g_fileSize = fileSizeD;
 
-    uint8_t* fileData = (uint8_t*)VirtualAlloc(NULL, fileSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    uint8_t* fileData = (uint8_t*)VirtualAlloc(NULL, fileSizeD, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!fileData) {
         printf("Errore: allocazione memoria fallita\n");
         CloseHandle(hFile);
@@ -53,171 +176,36 @@ int main(int argc, char* argv[]) {
     }
 
     DWORD read = 0;
-    if (!ReadFile(hFile, fileData, fileSize, &read, NULL) || read != fileSize) {
+    if (!ReadFile(hFile, fileData, fileSizeD, &read, NULL) || read != fileSizeD) {
         printf("Errore: lettura file fallita\n");
         VirtualFree(fileData, 0, MEM_RELEASE);
         CloseHandle(hFile);
         return 1;
     }
 
-    printf("File caricato: %s (%lu bytes)\n", dllPath, fileSize);
-
-    // ========== PATCH BYFRON/HYPERION ==========
-    // Questi pattern vanno aggiornati quando Roblox aggiorna il client.
-    // Cercare le funzioni di integrità/anti-cheat e NOPparle.
+    printf("File caricato: %s (%lu bytes)\n", dllPath, fileSizeD);
 
     int patchesApplied = 0;
 
-    // Esempio 1: NOP su chiamata a funzione di verifica integrità (pattern generico)
-    // Cerchiamo: call a funzione nota + nop sled
-    const uint8_t pattern1[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90 }; // call + nop nop
-    const char* mask1 = "x????xx";
-    uintptr_t found1 = FindPattern(fileData, fileSize, pattern1, mask1, 7);
-    if (found1) {
-        uintptr_t fileOff = found1 - (uintptr_t)fileData;
-        const uint8_t nopPatch[] = { 0x90, 0x90, 0x90, 0x90, 0x90 }; // 5 NOP per sostituire call
-        if (ApplyPatch(fileData, fileOff + 1, nopPatch, 5)) {
-            printf("[+] Patch 1 applicato (integrity call) a offset 0x%X\n", fileOff);
-            patchesApplied++;
+    for (size_t i = 0; i < NUM_PATCHES; i++) {
+        PatchPattern& p = PATCHES[i];
+        uintptr_t found = FindPattern(fileData, fileSizeD, p.pattern, p.mask, p.patLen);
+        if (found) {
+            uintptr_t fileOff = found - (uintptr_t)fileData + p.patchOffset;
+            if (ApplyPatch(fileData, fileOff, p.patchBytes, p.patchLen)) {
+                printf("[+] Patch %s applicato a offset 0x%X\n", p.name, (unsigned int)fileOff);
+                patchesApplied++;
+            }
+        } else {
+            printf("[-] Patch %s non trovato (pattern assente)\n", p.name);
         }
     }
 
-    // Esempio 2: disabilita checksum/module verification (XOR o CMP)
-    // Cerchiamo: cmp eax, 0 / jne
-    const uint8_t pattern2[] = { 0x83, 0xF8, 0x00, 0x0F, 0x85 }; // cmp eax,0 / jne
-    const char* mask2 = "xxxx?";
-    uintptr_t found2 = FindPattern(fileData, fileSize, pattern2, mask2, 5);
-    if (found2) {
-        uintptr_t fileOff = found2 - (uintptr_t)fileData;
-        // Cambia jne (0F 85) in jmp (E9) o nop
-        const uint8_t patch2[] = { 0x90, 0x90 }; // NOP sul jne
-        if (ApplyPatch(fileData, fileOff + 3, patch2, 2)) {
-            printf("[+] Patch 2 applicato (checksum jne) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // Esempio 3: patch su Hyperion init (esempio generico)
-    const uint8_t pattern3[] = { 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x05 }; // sub rsp,28 / mov rax,[rip]
-    const char* mask3 = "xxxxxxx";
-    uintptr_t found3 = FindPattern(fileData, fileSize, pattern3, mask3, 7);
-    if (found3) {
-        uintptr_t fileOff = found3 - (uintptr_t)fileData;
-        const uint8_t patch3[] = { 0x31, 0xC0, 0x90, 0x90, 0x90 }; // xor eax,eax + nop x3 (return 0)
-        if (ApplyPatch(fileData, fileOff, patch3, 5)) {
-            printf("[+] Patch 3 applicato (hyperion init) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // ========== PATCH AGGRESSIVI BYFRON/HYPERION ==========
-    // Pattern per disabilitare controlli specifici Byfron/Hyperion
-    // Questi pattern vanno aggiornati ad ogni versione Roblox
-
-    // Patch 4: Byfron heartbeat / telemetry sender
-    // Cerca: call a funzione con stringa "byfron" o "hyperion" vicina
-    const uint8_t pattern4[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74 }; // call / test rax,rax / je
-    const char* mask4 = "x????xxxx";
-    uintptr_t found4 = FindPattern(fileData, fileSize, pattern4, mask4, 9);
-    if (found4) {
-        uintptr_t fileOff = found4 - (uintptr_t)fileData;
-        const uint8_t patch4[] = { 0x90, 0x90, 0x90, 0x90, 0x90 }; // NOP sul call
-        if (ApplyPatch(fileData, fileOff + 1, patch4, 5)) {
-            printf("[+] Patch 4 applicato (byfron heartbeat) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // Patch 5: Hyperion module integrity check (checksum module)
-    // Cerca: loop di checksum su sezioni .text
-    const uint8_t pattern5[] = { 0x48, 0x8B, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC9, 0x74 }; // mov rcx,[rip] / test rcx,rcx / je
-    const char* mask5 = "xxx????xxxx";
-    uintptr_t found5 = FindPattern(fileData, fileSize, pattern5, mask5, 11);
-    if (found5) {
-        uintptr_t fileOff = found5 - (uintptr_t)fileData;
-        const uint8_t patch5[] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 }; // NOP sul jne
-        if (ApplyPatch(fileData, fileOff + 5, patch5, 6)) {
-            printf("[+] Patch 5 applicato (hyperion integrity) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // Patch 6: Byfron driver communication (IOCTL)
-    // Cerca: DeviceIoControl con codice IOCTL Byfron
-    const uint8_t pattern6[] = { 0x48, 0x8B, 0x0D, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0 }; // mov rcx,[rip] / call / test rax,rax
-    const char* mask6 = "xxx????x????xx";
-    uintptr_t found6 = FindPattern(fileData, fileSize, pattern6, mask6, 15);
-    if (found6) {
-        uintptr_t fileOff = found6 - (uintptr_t)fileData;
-        const uint8_t patch6[] = { 0x31, 0xC0, 0x90, 0x90, 0x90 }; // xor eax,eax + nop x3 (return 0)
-        if (ApplyPatch(fileData, fileOff + 8, patch6, 5)) {
-            printf("[+] Patch 6 applicato (byfron IOCTL) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // Patch 7: Hyperion emulator detection (VM/debug check)
-    // Cerca: controlli CPUID, RDTSC, timing
-    const uint8_t pattern7[] = { 0x0F, 0xA2, 0x48, 0x85, 0xC0, 0x74 }; // cpuid / test rax,rax / je
-    const char* mask7 = "xxxxxx";
-    uintptr_t found7 = FindPattern(fileData, fileSize, pattern7, mask7, 6);
-    if (found7) {
-        uintptr_t fileOff = found7 - (uintptr_t)fileData;
-        const uint8_t patch7[] = { 0x90, 0x90 }; // NOP sul je
-        if (ApplyPatch(fileData, fileOff + 4, patch7, 2)) {
-            printf("[+] Patch 7 applicato (emulator detection) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // Patch 8: Byfron integrity hash check (SHA256/CRC32)
-    // Cerca: chiamata a funzione hash con buffer .text
-    const uint8_t pattern8[] = { 0x48, 0x8D, 0x0D, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x3D }; // lea rcx,[rip] / call / cmp rax
-    const char* mask8 = "xxx????x????xx";
-    uintptr_t found8 = FindPattern(fileData, fileSize, pattern8, mask8, 14);
-    if (found8) {
-        uintptr_t fileOff = found8 - (uintptr_t)fileData;
-        const uint8_t patch8[] = { 0x90, 0x90, 0x90, 0x90, 0x90 }; // NOP sul call
-        if (ApplyPatch(fileData, fileOff + 8, patch8, 5)) {
-            printf("[+] Patch 8 applicato (integrity hash) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // Patch 9: Hyperion anti-tamper (sezione .rdata/.pdata check)
-    // Cerca: lettura sezione .pdata per exception handlers
-    const uint8_t pattern9[] = { 0x48, 0x8B, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC9, 0x74, 0x00, 0xE8 }; // mov rcx,[rip] / test / je / call
-    const char* mask9 = "xxx????xx?x";
-    uintptr_t found9 = FindPattern(fileData, fileSize, pattern9, mask9, 13);
-    if (found9) {
-        uintptr_t fileOff = found9 - (uintptr_t)fileData;
-        const uint8_t patch9[] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 }; // NOP sul je + call
-        if (ApplyPatch(fileData, fileOff + 5, patch9, 6)) {
-            printf("[+] Patch 9 applicato (anti-tamper) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // Patch 10: Byfron network telemetry disable
-    // Cerca: invio HTTPS/HTTP con dati telemetry
-    const uint8_t pattern10[] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x75 }; // call / test rax,rax / jne
-    const char* mask10 = "x????xxxx";
-    uintptr_t found10 = FindPattern(fileData, fileSize, pattern10, mask10, 9);
-    if (found10) {
-        uintptr_t fileOff = found10 - (uintptr_t)fileData;
-        const uint8_t patch10[] = { 0x90, 0x90, 0x90, 0x90, 0x90 }; // NOP sul call
-        if (ApplyPatch(fileData, fileOff + 1, patch10, 5)) {
-            printf("[+] Patch 10 applicato (network telemetry) a offset 0x%X\n", fileOff);
-            patchesApplied++;
-        }
-    }
-
-    // Scrivi il file patchato se almeno un patch è andato a buon fine
     if (patchesApplied > 0) {
         SetFilePointer(hFile, 0, NULL, FILE_BEGIN);
         DWORD written = 0;
-        if (WriteFile(hFile, fileData, fileSize, &written, NULL) && written == fileSize) {
-            printf("[OK] File patchato: %d patch applicati\n", patchesApplied);
+        if (WriteFile(hFile, fileData, fileSizeD, &written, NULL) && written == fileSizeD) {
+            printf("[OK] File patchato: %d patch applicati su %zu totali\n", patchesApplied, NUM_PATCHES);
             VirtualFree(fileData, 0, MEM_RELEASE);
             CloseHandle(hFile);
             return 0;
@@ -225,7 +213,7 @@ int main(int argc, char* argv[]) {
             printf("Errore: scrittura file fallita (codice %lu)\n", GetLastError());
         }
     } else {
-        printf("[!] Nessun pattern trovato. Il DLL potrebbe essere una versione diversa.\n");
+        printf("[!] Nessun pattern trovato. Il DLL potrebbe essere una versione diversa o già patchato.\n");
         printf("    Aggiorna i pattern in patch_roblox.cpp e ricompila.\n");
     }
 

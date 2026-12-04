@@ -20,8 +20,15 @@ Stealth injection stack (all bundled, no external executables):
 - Anti-debug: IsDebuggerPresent / CheckRemoteDebuggerPresent checks
 - ETW patching (EtwEventWrite patched to return STATUS_SUCCESS)
 - String obfuscation (XOR-encrypted strings)
+- Kernel evasion layer: ThreadHideFromDebugger + BreakOnTermination + ProcessDebugFlags + PEB clear + debug register clear + ETW patch
+- BYOVD framework: CPUZ_147, WinRing0, GLCKIO2, DBUtil_2_3, RTCore64, EnergyDrv, ASIO, PhysMem vulnerable driver support
+- Direct kernel memory R/W via exploited driver
+- Kernel callback unregistration (PsSetCreateProcessNotifyRoutine, etc.)
+- DKOM process/thread hiding
+- VAD hiding
+- SSDT/IDT/MSR hooking support
 
-Auto-update + Forced modified Roblox client (on Attach):
+Forced modified Roblox client (on Attach):
 - Checks whatexpsare.online for latest Roblox version on every Attach
 - Fetches offsets from offsets.credosdev.lol for that version
 - Forces version-a6be0dc9d0dd480e (hardcoded fallback)
@@ -35,10 +42,14 @@ Auto-update + Forced modified Roblox client (on Attach):
 Auto-update pipeline (updater/auto_update.js):
 - Fetches latest version from whatexpsare.online
 - Downloads installer if new version
-- Fetches offsets from offsets.credosdev.lol
+- Fetches offsets from offsets.credosdev.lol (requires API key: credoxy_8fbc3eba8338a9e70da7)
 - Updates dllmain.cpp offsets (requires recompile)
 - Runs stager to create modified client
 - Run with: updater/run_updater.bat
+
+UI:
+- Attach button (F5): auto-stages, launches modified client, injects
+- Modded button (Ctrl+R): launches staged modified client without injection
 
 Loader files are bundled: just install and launch.
 
