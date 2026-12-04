@@ -408,7 +408,12 @@ async function renderScriptHub() {
         scripts.forEach(script => {
             const item = document.createElement('div');
             item.className = 'script-hub-item';
+            const thumbUrl = script.thumbnail || script.image || script.thumb || script.thumbnailUrl || script.preview;
+            const thumbHtml = thumbUrl
+                ? `<div class="script-hub-thumb"><img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(script.title || 'Script')}"></div>`
+                : `<div class="script-hub-thumb"><div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--fg-dim);font-size:10px;">?</div></div>`;
             item.innerHTML = `
+                ${thumbHtml}
                 <div class="script-hub-info">
                     <div class="script-hub-name">${escapeHtml(script.title || 'Script senza nome')}</div>
                     <div class="script-hub-desc">${escapeHtml(script.source || 'Script hub')}</div>
@@ -863,6 +868,10 @@ async function init() {
     if (els.navConsole) els.navConsole.onclick = () => { setActiveNav('navConsole'); closeScriptHub(); };
     if (els.navProfile) els.navProfile.onclick = () => { setActiveNav('navProfile'); closeScriptHub(); };
     if (els.navSettings) els.navSettings.onclick = () => { setActiveNav('navSettings'); closeScriptHub(); };
+
+    // Script Hub close on backdrop or X
+    if (els.scriptHubBackdrop) els.scriptHubBackdrop.onclick = closeScriptHub;
+    if (els.scriptHubClose) els.scriptHubClose.onclick = closeScriptHub;
 
     // Side panel
     if (els.panelToggle) els.panelToggle.onclick = toggleSidePanel;
