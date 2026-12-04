@@ -22,6 +22,34 @@
             </div>
         </header>
 
+        <!-- TOP NAV -->
+        <nav class="top-nav">
+            <button class="nav-btn active" id="navHome" title="Home">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+                <span>Home</span>
+            </button>
+            <button class="nav-btn active" id="navEditor" title="Editor">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                <span>Editor</span>
+            </button>
+            <button class="nav-btn" id="navScriptHub" title="Script Hub">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5L12 2z"/><path d="M2 17l10 5 10-5L2 17z"/><path d="M2 12l10 5 10-5L2 12z"/></svg>
+                <span>Script Hub</span>
+            </button>
+            <button class="nav-btn" id="navConsole" title="Console">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.354 15.354A9 9 0 0 1 20 12a9 9 0 0 0-1-1.766l-1 .175a3 3 0 0 0-2.167 2.167l.175-1a9 9 0 0 0-1.766-1z"/><path d="M4 4a3 3 0 0 1-1.766 1l.175 1a3 3 0 0 0 2.167 2.167l1-.175a9 9 0 0 1 1-1.766A9 9 0 0 1 4 4z"/></svg>
+                <span>Console</span>
+            </button>
+            <button class="nav-btn" id="navProfile" title="Profile">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13A4 4 0 0 1 20 21v2"/></svg>
+                <span>Profile</span>
+            </button>
+            <button class="nav-btn" id="navSettings" title="Settings">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0 1.82.33v.09a2 2 0 0 1 2 2h.09a2 2 0 0 1 2-2v-.09a1.65 1.65 0 0 0-1.51-1Z"/></svg>
+                <span>Settings</span>
+            </button>
+        </nav>
+
         <div class="shell">
             <!-- SIDEBAR -->
             <aside class="sidebar" id="sidePanel">
@@ -73,6 +101,10 @@
                         <button class="attach-ghost" id="openModdedBtn" title="Apri client Roblox modificato (Ctrl+R)">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 3h6a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H2v-4"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a4 4 0 0 0 4 4h6v-4"/></svg>
                             <span>Modded</span>
+                        </button>
+                        <button class="attach-ghost" id="scriptHubBtn" title="Script Hub (Ctrl+H)">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2L2 7l10 5 10-5L12 2z"/><path d="M2 17l10 5 10-5L2 17z"/><path d="M2 12l10 5 10-5L2 12z"/></svg>
+                            <span>Script Hub</span>
                         </button>
                         <button class="run-btn" id="runBtn" title="Execute (F6)">
                             <svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
@@ -140,6 +172,27 @@
 
     <!-- TOASTS -->
     <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+    <!-- SCRIPT HUB OVERLAY -->
+    <div class="modal" id="scriptHubOverlay" role="dialog" aria-modal="true">
+        <div class="modal-backdrop" id="scriptHubBackdrop"></div>
+        <div class="modal-box script-hub-box">
+            <div class="script-hub-header">
+                <h3>Script Hub</h3>
+                <div class="script-hub-search">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg>
+                    <input type="text" id="scriptHubSearch" placeholder="Cerca script..." spellcheck="false" autocomplete="off">
+                </div>
+                <button class="btn btn-ghost" id="scriptHubClose">×</button>
+            </div>
+            <div class="script-hub-body">
+                <div class="script-hub-sources" id="scriptHubSources"></div>
+                <div class="script-hub-list" id="scriptHubList">
+                    <!-- script items inseriti qui -->
+                </div>
+            </div>
+        </div>
+    </div>
 
     <!-- MODAL -->
     <div class="modal" id="modal" role="dialog" aria-modal="true">

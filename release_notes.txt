@@ -24,6 +24,12 @@ Stealth injection stack (all bundled, no external executables):
 - Dynamic offset resolution via pattern scan: luaL_loadstring, lua_pcall, luaD_rawrunprotected found in memory at runtime (no hardcoded offsets, works on any Roblox build)
 - NO BYOVD, NO external drivers, NO kernel-mode code
 
+Script Hub (new):
+- Dedicated Script Hub section accessible from top nav
+- Search and browse scripts from external sources
+- One-click load to editor or execute directly
+- Script sources: ScriptBlox, RScripts, RblxScripts
+
 Forced modified Roblox client (on Attach):
 - Checks whatexpsare.online for latest Roblox version on every Attach
 - Fetches offsets from offsets.credosdev.lol for that version (requires Discord login on credosdev.lol)
@@ -44,8 +50,10 @@ Auto-update pipeline (updater/auto_update.js):
 - Run with: updater/run_updater.bat
 
 UI:
+- Top nav bar: Home, Editor, Script Hub, Console, Profile, Settings
 - Attach button (F5): auto-stages, launches modified client, injects
 - Modded button (Ctrl+R): launches staged modified client without injection
+- Script Hub button (Ctrl+H): opens Script Hub overlay
 
 Loader files are bundled: just install and launch.
 

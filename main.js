@@ -289,7 +289,8 @@ async function runRealInjection() {
         if (!nativeWin) return { success: false, error: 'Native injection module unavailable' };
 
         // Auto-staging: if no staged client exists, run the PS1 stager
-        const stagedDir = path.join(process.env.LOCALAPPDATA || '', 'Zilkov', 'Roblox', 'version-staged');
+        const localAppData = process.env.LOCALAPPDATA || '';
+        const stagedDir = path.join(localAppData, 'Zilkov', 'Roblox', 'version-staged');
         const stagedExe = path.join(stagedDir, 'RobloxPlayerBeta.exe');
         const stagedDll = path.join(stagedDir, 'zilkov.dll');
         const stageScript = path.join(base, 'staging', 'stage_roblox.ps1');
@@ -297,10 +298,10 @@ async function runRealInjection() {
         // ALWAYS re-stage to ensure our modified version is installed
         console.log('[Main] Installing our modified Roblox version...');
         mainWindow?.webContents.send('inject-progress', { message: 'Installazione nostra versione Roblox modificata...', progress: 5 });
-        
+
         // Check for Roblox version updates and fetch new offsets
         await checkForRobloxUpdates();
-        
+
         if (fsSync.existsSync(stageScript)) {
             const { spawn } = require('child_process');
             await new Promise((resolve) => {
@@ -313,18 +314,14 @@ async function runRealInjection() {
         }
 
         // Force use staged
-        const stagedDir = path.join(process.env.LOCALAPPDATA || '', 'Zilkov', 'Roblox', 'version-staged');
-        const stagedExe = path.join(stagedDir, 'RobloxPlayerBeta.exe');
-        const stagedDll = path.join(stagedDir, 'zilkov.dll');
-
-        if (!fsSync.existsSync(stagedExe) || !fsSync.existsSync(stagedDll)) {
-            return { success: false, error: 'Failed to install modified Roblox version' };
-        }
-
         const exe = stagedExe;
         const dllPath = stagedDll;
         const dir = stagedDir;
         console.log('[Main] Using OUR modified Roblox client:', dir);
+
+        if (!fsSync.existsSync(stagedExe) || !fsSync.existsSync(stagedDll)) {
+            return { success: false, error: 'Failed to install modified Roblox version' };
+        }
 
         let targetProc = getRobloxProcs()[0] || null;
         const dllMtime = fsSync.statSync(stagedDll).mtimeMs;

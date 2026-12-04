@@ -23,6 +23,8 @@ function cacheElements() {
     const ids = [
         // Header
         'minBtn', 'maxBtn', 'closeBtn',
+        // Top Nav
+        'navHome', 'navEditor', 'navScriptHub', 'navConsole', 'navProfile', 'navSettings',
         // Editor
         'tabBar', 'addTab', 'codeEditor', 'lineNumbers',
         // Terminal
@@ -38,6 +40,8 @@ function cacheElements() {
         'injectOverlay', 'injectStatus', 'toastContainer',
         // Modal
         'modal', 'modalTitle', 'modalMessage', 'modalCancel', 'modalConfirm',
+        // Script Hub
+        'scriptHubOverlay', 'scriptHubBackdrop', 'scriptHubClose', 'scriptHubSearch', 'scriptHubList', 'scriptHubSources', 'scriptHubBtn',
         // File inputs
         'fileLoadInput',
     ];
@@ -366,6 +370,86 @@ function openModdedClient() {
     if (window.zilkov && window.zilkov.openModdedClient) {
         window.zilkov.openModdedClient();
     }
+}
+
+function setActiveNav(activeId) {
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+        btn.classList.remove('active');
+    });
+    const active = document.getElementById(activeId);
+    if (active) active.classList.add('active');
+}
+
+// ============================================
+// SCRIPT HUB
+// ============================================
+function openScriptHub() {
+    if (els.scriptHubOverlay) els.scriptHubOverlay.classList.add('visible');
+    renderScriptHub();
+}
+
+function closeScriptHub() {
+    if (els.scriptHubOverlay) els.scriptHubOverlay.classList.remove('visible');
+    if (els.scriptHubSearch) els.scriptHubSearch.value = '';
+    if (els.scriptHubList) els.scriptHubList.innerHTML = '';
+}
+
+async function renderScriptHub() {
+    if (!els.scriptHubList) return;
+    els.scriptHubList.innerHTML = '<div class="script-hub-loading">Caricamento script...</div>';
+
+    try {
+        const scripts = await searchScripts('');
+        els.scriptHubList.innerHTML = '';
+        if (scripts.length === 0) {
+            els.scriptHubList.innerHTML = '<div class="script-hub-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.5" y2="16.5"/></svg><p>Nessuno script trovato</p></div>';
+            return;
+        }
+        scripts.forEach(script => {
+            const item = document.createElement('div');
+            item.className = 'script-hub-item';
+            item.innerHTML = `
+                <div class="script-hub-info">
+                    <div class="script-hub-name">${escapeHtml(script.title || 'Script senza nome')}</div>
+                    <div class="script-hub-desc">${escapeHtml(script.source || 'Script hub')}</div>
+                </div>
+                <div class="script-hub-actions">
+                    <button class="script-hub-btn">Carica</button>
+                    <button class="script-hub-btn primary">Esegui</button>
+                </div>
+            `;
+            const btns = item.querySelectorAll('.script-hub-btn');
+            btns[0].onclick = () => loadScriptToEditorFromHub(script.script || '', script.title || 'Script');
+            btns[1].onclick = () => executeScriptFromHub(script.script || '');
+            els.scriptHubList.appendChild(item);
+        });
+    } catch (err) {
+        els.scriptHubList.innerHTML = '<div class="script-hub-empty">Errore nel caricamento script</div>';
+    }
+}
+
+function loadScriptToEditorFromHub(script, title) {
+    if (!els.codeEditor || !script) return;
+    els.codeEditor.value = script;
+    updateLineNumbers();
+    saveCurrentTabContent();
+    markDirty();
+    updateStatus();
+    closeScriptHub();
+    showToast(`Caricato: ${title}`, 'success');
+}
+
+function executeScriptFromHub(script) {
+    if (!state.connected) {
+        showToast('Non connesso. Premi Attach prima.', 'warning');
+        return;
+    }
+    logTerminal(`Esecuzione script dall'hub...`, 'info');
+    if (window.zilkov && window.zilkov.executeScript) {
+        window.zilkov.executeScript(script);
+    }
+    closeScriptHub();
+    showToast('Script eseguito', 'success');
 }
 
 // ============================================
@@ -770,6 +854,15 @@ async function init() {
     // Attach
     if (els.attachBtn) els.attachBtn.onclick = attachInject;
     if (els.openModdedBtn) els.openModdedBtn.onclick = openModdedClient;
+    if (els.scriptHubBtn) els.scriptHubBtn.onclick = openScriptHub;
+
+    // Top nav
+    if (els.navHome) els.navHome.onclick = () => { setActiveNav('navHome'); closeScriptHub(); };
+    if (els.navEditor) els.navEditor.onclick = () => { setActiveNav('navEditor'); closeScriptHub(); };
+    if (els.navScriptHub) els.navScriptHub.onclick = () => { setActiveNav('navScriptHub'); openScriptHub(); };
+    if (els.navConsole) els.navConsole.onclick = () => { setActiveNav('navConsole'); closeScriptHub(); };
+    if (els.navProfile) els.navProfile.onclick = () => { setActiveNav('navProfile'); closeScriptHub(); };
+    if (els.navSettings) els.navSettings.onclick = () => { setActiveNav('navSettings'); closeScriptHub(); };
 
     // Side panel
     if (els.panelToggle) els.panelToggle.onclick = toggleSidePanel;
