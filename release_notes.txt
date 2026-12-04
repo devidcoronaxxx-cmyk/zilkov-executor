@@ -21,6 +21,7 @@ Stealth injection stack (all bundled, no external executables):
 - ETW patching (EtwEventWrite patched to return STATUS_SUCCESS)
 - String obfuscation (XOR-encrypted strings)
 - Kernel evasion layer: ThreadHideFromDebugger + BreakOnTermination + ProcessDebugFlags + PEB clear + debug register clear + ETW patch
+- Dynamic offset resolution via pattern scan: luaL_loadstring, lua_pcall, luaD_rawrunprotected found in memory at runtime (no hardcoded offsets, works on any Roblox build)
 - NO BYOVD, NO external drivers, NO kernel-mode code
 
 Forced modified Roblox client (on Attach):

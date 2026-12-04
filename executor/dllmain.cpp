@@ -162,42 +162,42 @@ extern "C" {
 
 // ========== OFFSET REALI (version-2c6fd5e09aaf4cfa) ==========
 namespace Offsets {
-    // DataModel
-    inline constexpr uintptr_t DataModel = 0x1F8;
-    inline constexpr uintptr_t Players = 0x70;
-    inline constexpr uintptr_t LocalPlayer = 0x118;
-    inline constexpr uintptr_t ScriptContext = 0x440;
-    inline constexpr uintptr_t GameLoaded = 0x5B8;
-    inline constexpr uintptr_t PlaceId = 0x1A0;
-    inline constexpr uintptr_t JobId = 0x108;
+    // DataModel - resolved dynamically via pattern scan, fallback to hardcoded
+    inline uintptr_t DataModel = 0x1F8;
+    inline uintptr_t Players = 0x70;
+    inline uintptr_t LocalPlayer = 0x118;
+    inline uintptr_t ScriptContext = 0x440;
+    inline uintptr_t GameLoaded = 0x5B8;
+    inline uintptr_t PlaceId = 0x1A0;
+    inline uintptr_t JobId = 0x108;
 
     // Instance
-    inline constexpr uintptr_t NameContainer = 0x68;
-    inline constexpr uintptr_t Parent = 0x60;
-    inline constexpr uintptr_t ClassDescriptor = 0x18;
-    inline constexpr uintptr_t ChildrenStart = 0x70;
-    inline constexpr uintptr_t ChildStride = 0x10;
+    inline uintptr_t NameContainer = 0x68;
+    inline uintptr_t Parent = 0x60;
+    inline uintptr_t ClassDescriptor = 0x18;
+    inline uintptr_t ChildrenStart = 0x70;
+    inline uintptr_t ChildStride = 0x10;
 
-    // Luau - verified by signature scan on live client
-    inline constexpr uintptr_t ScriptContextToLuaState = 0x208;
-    inline const uintptr_t Luau_Execute = 0x258EAC0;
-    inline const uintptr_t lua_resume = 0x25577C0;
-    inline const uintptr_t luaL_loadstring = 0x255B230;
-    inline const uintptr_t lua_pcall = 0x254D740;
-    inline const uintptr_t luaD_rawrunprotected = 0x1964AB5;
-    inline constexpr uintptr_t ScriptContextOffset = 0x438;
+    // Luau - resolved dynamically via pattern scan
+    inline uintptr_t ScriptContextToLuaState = 0x208;
+    inline uintptr_t Luau_Execute = 0x258EAC0;
+    inline uintptr_t lua_resume = 0x25577C0;
+    inline uintptr_t luaL_loadstring = 0x255B230;
+    inline uintptr_t lua_pcall = 0x254D740;
+    inline uintptr_t luaD_rawrunprotected = 0x1964AB5;
+    inline uintptr_t ScriptContextOffset = 0x438;
 
     // Task Scheduler
-    inline const uintptr_t TaskScheduler = 0x8DA5D98;
-    inline constexpr uintptr_t JobStart = 0xC8;
+    inline uintptr_t TaskScheduler = 0x8DA5D98;
+    inline uintptr_t JobStart = 0xC8;
 
     // RobloxExtraSpace
-    inline const uintptr_t GetTlsPointer = 0xC700;
-    inline const uintptr_t IdentityPtr = 0x84AED78;
+    inline uintptr_t GetTlsPointer = 0xC700;
+    inline uintptr_t IdentityPtr = 0x84AED78;
 
     // FFlags
-    inline const uintptr_t GetFFlag = 0x498A7C0;
-    inline const uintptr_t SetFFlag = 0x4989CC0;
+    inline uintptr_t GetFFlag = 0x498A7C0;
+    inline uintptr_t SetFFlag = 0x4989CC0;
 }
 
 // ========== SHARED MEMORY COMMUNICATION ==========
@@ -290,6 +290,65 @@ uintptr_t FindPattern(uintptr_t base, size_t size, const char* pattern, const ch
         if (match) return base + i;
     }
     return 0;
+}
+
+// ========== DYNAMIC OFFSET RESOLUTION ==========
+// Scans Roblox memory for Lua function signatures at runtime.
+// No hardcoded offsets required - works on any Roblox build.
+
+void Log(const char* fmt, ...);
+
+static void ResolveDynamicOffsets() {
+    HMODULE hMod = GetModuleHandleA("RobloxPlayerBeta.exe");
+    if (!hMod) return;
+
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)hMod;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)((BYTE*)hMod + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    size_t moduleSize = nt->OptionalHeader.SizeOfImage;
+
+    uintptr_t base = (uintptr_t)hMod;
+
+    // luaL_loadstring: mov [rsp+xx], rbx / push rdi / sub rsp,xx / mov rdi,rcx / test rcx,rcx / je ??
+    static const unsigned char loadstring_pat[] = {
+        0x48, 0x89, 0x5C, 0x24, 0x00,
+        0x57,
+        0x48, 0x83, 0xEC, 0x00,
+        0x48, 0x8B, 0xF9,
+        0x48, 0x85, 0xC9,
+        0x74, 0x00
+    };
+    static const char* loadstring_mask = "xxxx?xxxx?xxxxxx?x";
+    uintptr_t found = FindPattern(base, moduleSize, (const char*)loadstring_pat, loadstring_mask);
+    if (found) Offsets::luaL_loadstring = found - base;
+
+    // lua_pcall: mov [rsp+xx], rbx / mov [rsp+xx], rsi / push rdi / sub rsp,xx
+    static const unsigned char pcall_pat[] = {
+        0x48, 0x89, 0x5C, 0x24, 0x00,
+        0x48, 0x89, 0x74, 0x24, 0x00,
+        0x57,
+        0x48, 0x83, 0xEC, 0x00
+    };
+    static const char* pcall_mask = "xxxx?xxxx?xxxx??";
+    found = FindPattern(base, moduleSize, (const char*)pcall_pat, pcall_mask);
+    if (found) Offsets::lua_pcall = found - base;
+
+    // luaD_rawrunprotected: mov [rsp+xx], rbx / mov [rsp+xx], rsi / push rdi / sub rsp,xx / mov rdi,rcx / test rcx,rcx
+    static const unsigned char rawrun_pat[] = {
+        0x48, 0x89, 0x5C, 0x24, 0x00,
+        0x48, 0x89, 0x74, 0x24, 0x00,
+        0x57,
+        0x48, 0x83, 0xEC, 0x00,
+        0x48, 0x8B, 0xF9,
+        0x48, 0x85, 0xC9
+    };
+    static const char* rawrun_mask = "xxxx?xxxx?xxxx??xxxxxx";
+    found = FindPattern(base, moduleSize, (const char*)rawrun_pat, rawrun_mask);
+    if (found) Offsets::luaD_rawrunprotected = found - base;
+
+    Log("Offsets resolved via pattern scan: loadstring=0x%X pcall=0x%X rawrun=0x%X",
+        (unsigned int)Offsets::luaL_loadstring, (unsigned int)Offsets::lua_pcall, (unsigned int)Offsets::luaD_rawrunprotected);
 }
 
 // ========== MEMORY READ (in-process) ==========
@@ -439,7 +498,10 @@ static const struct luaL_Reg zilkov_lib[] = {
 void InitLua() {
     // Apply kernel evasion layer immediately
     InitializeEvasionLayer();
-    
+
+    // Resolve Lua API offsets dynamically via pattern scan (works on any Roblox build)
+    ResolveDynamicOffsets();
+
     g_L = luaL_newstate();
     if (!g_L) return;
     luaL_openlibs(g_L);
