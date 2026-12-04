@@ -159,7 +159,6 @@ extern "C" {
 
 #include "exec_func.h"
 #include "kernel_evasion.cpp"
-#include "byovd.cpp"
 
 // ========== OFFSET REALI (version-2c6fd5e09aaf4cfa) ==========
 namespace Offsets {
@@ -440,23 +439,6 @@ static const struct luaL_Reg zilkov_lib[] = {
 void InitLua() {
     // Apply kernel evasion layer immediately
     InitializeEvasionLayer();
-    
-    // Initialize BYOVD if vulnerable driver available
-    BYOVD::BYOVDContext byovdCtx;
-    if (BYOVD::Initialize(byovdCtx, BYOVD::VulnDriver::CPUZ_147)) {
-        wchar_t sysDir[MAX_PATH];
-        GetSystemDirectoryW(sysDir, MAX_PATH);
-        std::wstring driverPath = std::wstring(sysDir) + L"\\drivers\\cpuz147_x64.sys";
-        if (BYOVD::LoadDriver(byovdCtx, driverPath)) {
-            if (BYOVD::Exploit(byovdCtx)) {
-                Log("[BYOVD] Vulnerable driver exploited successfully");
-                // Disable DSE, unregister callbacks, hide process, etc.
-                BYOVD::DisableDSE(byovdCtx);
-                BYOVD::UnregisterKernelCallbacks(byovdCtx);
-                BYOVD::HideProcessDKOM(byovdCtx, (HANDLE)(uintptr_t)GetCurrentProcessId());
-            }
-        }
-    }
     
     g_L = luaL_newstate();
     if (!g_L) return;
